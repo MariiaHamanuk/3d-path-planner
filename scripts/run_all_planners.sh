@@ -7,7 +7,7 @@ cd "$ROOT"
 
 SCRIPTDIR="$ROOT/scripts"
 RUNS="${1:-1}"
-ALGOS=(astar theta dijkstra rrt rrt_star rrt_connect)
+ALGOS=(astar theta rrt rrt_star rrt_connect)
 
 source "$SCRIPTDIR/config.cfg"
 WORLD_NAME=$(basename "${WORLD:-default}" .world)
