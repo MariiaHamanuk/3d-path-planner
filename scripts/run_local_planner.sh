@@ -10,8 +10,8 @@
 #     DST="x y z"   goal in the world frame (ENU: x east, y north, z up), m
 #     WORLD         default | city; the WORLD env var that start.sh exports wins, then `default`.
 #                   It must be the world the simulation runs.
-#     ALGO          global planner: astar (default) | theta | dijkstra | rrt | rrt_star | rrt_connect
-#     MAP           log_odds (default) | esdf (the log-odds grid with a signed distance field)
+#     ALGO          global planner: astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
+#     MAP           log_odds (default) | esdf (the log-odds grid with distance fields)
 #   Arguments override the config.
 #   -n skips the build (it still builds when nothing was built yet).
 

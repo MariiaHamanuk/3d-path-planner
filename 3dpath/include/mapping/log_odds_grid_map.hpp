@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace path3d {
@@ -63,6 +64,27 @@ public:
 		version = update.to_version;
 	}
 
+	/// apply() that also appends to `changes` every voxel whose Occupancy it changes (see
+	/// ChangeReportingMap). A keyframe is compared with the contents it replaces: a voxel it no
+	/// longer holds becomes Unknown. A keyframe with another resolution re-indexes a map that holds
+	/// voxels; its changes are not reported then (compare resolution() before and after).
+	void apply(const Update& update, std::vector<VoxelChange>& changes) {
+		if (update.keyframe) {
+			if (update.resolution == m_resolution || m_voxels.empty()) report_keyframe_changes(update, changes);
+			apply(update);
+			return;
+		}
+		for (const LogOddsCell& cell : update.cells) {
+			const Eigen::Vector3i index(cell.x, cell.y, cell.z);
+			const auto [it, inserted] = m_voxels.try_emplace(key_of(index), cell.log_odds);
+			const Occupancy before = inserted ? Occupancy::Unknown : occupancy_of(it->second);
+			it->second = cell.log_odds;
+			if (const Occupancy after = occupancy_of(cell.log_odds); after != before) changes.push_back({index, before, after});
+		}
+		stamp = update.stamp;
+		version = update.to_version;
+	}
+
 	double resolution() const { return m_resolution; }
 	Eigen::Vector3i index_of(const Eigen::Vector3d& p) const {
 		return {static_cast<int>(std::floor(p.x() / m_resolution)),
@@ -76,7 +98,7 @@ public:
 	Occupancy occupancy_at(const Eigen::Vector3i& index) const {
 		const auto it = m_voxels.find(key_of(index));
 		if (it == m_voxels.end()) return Occupancy::Unknown;
-		return it->second > kOccupiedThreshold ? Occupancy::Occupied : Occupancy::Free;
+		return occupancy_of(it->second);
 	}
 	Occupancy occupancy(const Eigen::Vector3d& p) const { return occupancy_at(index_of(p)); }
 
@@ -143,6 +165,30 @@ public:
 private:
 	static constexpr int kOffset = 1 << 20;
 	static constexpr Key kMask = (Key{1} << 21) - 1;
+
+	/// The Occupancy of an observed voxel with this log-odds.
+	static Occupancy occupancy_of(float log_odds) { return log_odds > kOccupiedThreshold ? Occupancy::Occupied : Occupancy::Free; }
+
+	/// Appends the changes a keyframe of the same resolution makes to the current contents. A
+	/// keyframe holds every voxel once, and the mapper never forgets a voxel, so usually it holds
+	/// every current voxel again; only when it does not are the missing ones looked for.
+	void report_keyframe_changes(const Update& update, std::vector<VoxelChange>& changes) const {
+		std::size_t held_again = 0;
+		for (const LogOddsCell& cell : update.cells) {
+			const Eigen::Vector3i index(cell.x, cell.y, cell.z);
+			const auto it = m_voxels.find(key_of(index));
+			const Occupancy before = it == m_voxels.end() ? Occupancy::Unknown : occupancy_of(it->second);
+			if (it != m_voxels.end()) ++held_again;
+			if (const Occupancy after = occupancy_of(cell.log_odds); after != before) changes.push_back({index, before, after});
+		}
+		if (held_again == m_voxels.size()) return;
+		std::unordered_set<Key> held;
+		held.reserve(update.cells.size());
+		for (const LogOddsCell& cell : update.cells) held.insert(key_of({cell.x, cell.y, cell.z}));
+		for (const auto& [key, value] : m_voxels) {
+			if (!held.contains(key)) changes.push_back({index_of_key(key), occupancy_of(value), Occupancy::Unknown});
+		}
+	}
 
 	double m_resolution = 0.25;
 	Voxels m_voxels;

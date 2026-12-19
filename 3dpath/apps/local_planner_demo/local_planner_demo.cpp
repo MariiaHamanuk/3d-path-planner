@@ -5,8 +5,8 @@
  * Usage: ros2 run path3d local_planner_demo <x> <y> <z> [world] [planner] [map]
  *   x y z    the goal in the world frame (ENU: x east, y north, z up), m
  *   world    default | city (must be the world the simulation runs)
- *   planner  astar (default) | theta | dijkstra | rrt | rrt_star | rrt_connect
- *   map      log_odds (default) | esdf (the log-odds grid with a signed distance field)
+ *   planner  astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
+ *   map      log_odds (default) | esdf (the log-odds grid with distance fields)
  *
  * Before you run it: arm the drone, take off and put it in GUIDED mode (for example with
  * QGroundControl's Takeoff, or in MAVProxy: `mode guided`, `arm throttle`, `takeoff 5`). At the goal
@@ -28,6 +28,7 @@
 #include "io/sim_reader.hpp"
 #include "pipeline/factories.hpp"
 #include "pipeline/pipeline.hpp"
+#include "planning/global/d_star_lite_global_planner.hpp"
 #include "planning/global/grid_global_planners.hpp"
 #include "planning/global/sampling_global_planners.hpp"
 #include "visualization/esdf_map_visualizer.hpp"
@@ -46,7 +47,7 @@ namespace {
 
 using namespace path3d;
 
-constexpr const char* kPlanners = "astar | theta | dijkstra | rrt | rrt_star | rrt_connect";
+constexpr const char* kPlanners = "astar | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect";
 constexpr const char* kMaps = "log_odds | esdf";
 
 /// What the command line asks for.
@@ -65,6 +66,7 @@ GlobalPlannerFactory<Map> global_planner(const std::string& name, const SearchPl
 	if (name == "astar") return init::global_planner<AStarGlobalPlanner<Map>>(config);
 	if (name == "theta") return init::global_planner<LazyThetaStarGlobalPlanner<Map>>(config);
 	if (name == "dijkstra") return init::global_planner<AStarGlobalPlanner<Map, ZeroHeuristic>>(config);
+	if (name == "dstar") return init::global_planner<DStarLiteGlobalPlanner<Map>>(config);
 	if (name == "rrt") return init::global_planner<RrtGlobalPlanner<Map>>(config);
 	if (name == "rrt_star") return init::global_planner<RrtStarGlobalPlanner<Map>>(config);
 	if (name == "rrt_connect") return init::global_planner<RrtConnectGlobalPlanner<Map>>(config);

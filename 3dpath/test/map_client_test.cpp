@@ -1,5 +1,6 @@
 #include "pipeline/clients.hpp"
 #include "fake_map_view.hpp"
+#include "mapping/log_odds_grid_map.hpp"
 
 #include <gtest/gtest.h>
 
@@ -146,4 +147,63 @@ TEST(MapClient, SetsStampAndVersionItselfAfterApply) {
 	EXPECT_EQ(client.map().version, 5u);
 	EXPECT_DOUBLE_EQ(client.map().stamp, 2.0);
 	EXPECT_EQ(client.gap_count(), 0u);
+}
+
+namespace {
+
+LogOddsUpdate log_odds_update(bool keyframe, std::uint64_t from, std::uint64_t to, std::vector<LogOddsCell> cells) {
+	LogOddsUpdate update;
+	update.keyframe = keyframe;
+	update.from_version = from;
+	update.to_version = to;
+	update.resolution = 0.5;
+	update.cells = std::move(cells);
+	return update;
+}
+
+}
+
+TEST(MapClient, KeepsNoJournalUnlessAsked) {
+	Topic<LogOddsUpdate> updates;
+	MapClient<LogOddsGridMap> client(updates);
+	updates.publish(log_odds_update(true, 0, 1, {{.x = 0, .log_odds = 2.0f}}));
+	ASSERT_TRUE(client.sync());
+	EXPECT_TRUE(client.take_changes().empty());
+}
+
+TEST(MapClient, JournalMergesTheChangesOfAVoxelUntilTaken) {
+	Topic<LogOddsUpdate> updates;
+	MapClient<LogOddsGridMap> client(updates);
+	client.track_changes();
+	updates.publish(log_odds_update(true, 0, 1, {{.x = 0, .log_odds = -1.0f}, {.x = 1, .log_odds = -1.0f}}));
+	ASSERT_TRUE(client.sync());
+	EXPECT_EQ(client.take_changes().size(), 2u);
+
+	/// voxel 0: Free -> Occupied -> Free again (left out); voxel 1: Free -> Occupied over two syncs
+	updates.publish(log_odds_update(false, 1, 2, {{.x = 0, .log_odds = 1.0f}}));
+	ASSERT_TRUE(client.sync());
+	updates.publish(log_odds_update(false, 2, 3, {{.x = 0, .log_odds = -1.0f}, {.x = 1, .log_odds = 1.0f}}));
+	ASSERT_TRUE(client.sync());
+	const std::vector<VoxelChange> changes = client.take_changes();
+	ASSERT_EQ(changes.size(), 1u);
+	EXPECT_EQ(changes[0].index, Eigen::Vector3i(1, 0, 0));
+	EXPECT_EQ(changes[0].before, Occupancy::Free);
+	EXPECT_EQ(changes[0].after, Occupancy::Occupied);
+	EXPECT_TRUE(client.take_changes().empty());
+}
+
+TEST(MapClient, JournalComparesAKeyframeAfterAGapWithTheOldCopy) {
+	Topic<LogOddsUpdate> updates;
+	MapClient<LogOddsGridMap> client(updates);
+	client.track_changes();
+	updates.publish(log_odds_update(true, 0, 1, {{.x = 0, .log_odds = -1.0f}}));
+	ASSERT_TRUE(client.sync());
+	client.take_changes();
+	/// the diff 1 -> 2 is lost; the keyframe holds what it changed
+	updates.publish(log_odds_update(false, 2, 3, {{.x = 5, .log_odds = 1.0f}}));
+	EXPECT_FALSE(client.sync());
+	updates.publish(log_odds_update(true, 0, 3, {{.x = 0, .log_odds = 1.0f}, {.x = 5, .log_odds = 1.0f}}));
+	ASSERT_TRUE(client.sync());
+	const std::vector<VoxelChange> changes = client.take_changes();
+	EXPECT_EQ(changes.size(), 2u);
 }

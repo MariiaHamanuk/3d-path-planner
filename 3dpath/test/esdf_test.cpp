@@ -20,6 +20,7 @@ static_assert(DistanceMap<EsdfGridMap>);
 static_assert(GradientMap<EsdfGridMap>);
 static_assert(BallOccupancyMap<EsdfGridMap>);
 static_assert(GridBallOccupancyMap<EsdfGridMap>);
+static_assert(ChangeReportingMap<EsdfGridMap>);
 
 namespace {
 

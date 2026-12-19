@@ -61,22 +61,14 @@ public:
 	/// Keyframe: replaces the contents. Diff: overwrites the listed voxels.
 	void apply(const Update& update) {
 		m_occupancy.apply(update.occupancy);
-		if (update.keyframe) {
-			m_distances.clear();
-			m_max_distance = update.max_distance;
-		}
-		for (const EsdfCell& cell : update.distances) {
-			const Eigen::Vector3i index(cell.x, cell.y, cell.z);
-			const Key key = LogOddsGridMap::key_of(index);
-			const EsdfDistances distances{cell.distance, cell.unknown_distance};
-			if (distances == defaults(m_occupancy.occupancy_at(index))) {
-				m_distances.erase(key);
-			} else {
-				m_distances[key] = distances;
-			}
-		}
-		stamp = update.stamp;
-		version = update.to_version;
+		apply_distances(update);
+	}
+
+	/// apply() that also appends to `changes` every voxel whose Occupancy it changes (see
+	/// ChangeReportingMap). Only the occupancy part can change an Occupancy.
+	void apply(const Update& update, std::vector<VoxelChange>& changes) {
+		m_occupancy.apply(update.occupancy, changes);
+		apply_distances(update);
 	}
 
 	double resolution() const { return m_occupancy.resolution(); }
@@ -148,6 +140,26 @@ public:
 	static constexpr double kDistanceError = 0.1;
 
 private:
+	/// The distance part of apply(); runs after the occupancy part, the defaults depend on it.
+	void apply_distances(const Update& update) {
+		if (update.keyframe) {
+			m_distances.clear();
+			m_max_distance = update.max_distance;
+		}
+		for (const EsdfCell& cell : update.distances) {
+			const Eigen::Vector3i index(cell.x, cell.y, cell.z);
+			const Key key = LogOddsGridMap::key_of(index);
+			const EsdfDistances distances{cell.distance, cell.unknown_distance};
+			if (distances == defaults(m_occupancy.occupancy_at(index))) {
+				m_distances.erase(key);
+			} else {
+				m_distances[key] = distances;
+			}
+		}
+		stamp = update.stamp;
+		version = update.to_version;
+	}
+
 	LogOddsGridMap m_occupancy;
 	double m_max_distance = 2.0;
 	Distances m_distances;

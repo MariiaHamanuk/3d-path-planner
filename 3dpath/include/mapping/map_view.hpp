@@ -7,6 +7,7 @@
 
 #include <concepts>
 #include <cstdint>
+#include <vector>
 
 namespace path3d {
 
@@ -81,6 +82,24 @@ concept GridMap = OccupancyMap<V> &&
 	                  { map.center_of(i) } -> std::same_as<Eigen::Vector3d>;
 	                  { map.occupancy_at(i) } -> std::same_as<Occupancy>;
                   };
+
+/**
+ * @brief A voxel whose occupancy an update changed: what it was before and what it is after.
+ */
+struct VoxelChange {
+	Eigen::Vector3i index = Eigen::Vector3i::Zero();
+	Occupancy before = Occupancy::Unknown;
+	Occupancy after = Occupancy::Unknown;
+};
+
+/// A grid that can apply an update and say which voxels it changed the Occupancy of (a change of
+/// the stored value that keeps the Occupancy is not one). Incremental planners (D* Lite) repair
+/// their search from these instead of searching again.
+template <class M>
+concept ChangeReportingMap = ReplicatedMap<M> && GridMap<M> &&
+                             requires(M& map, const typename M::Update& update, std::vector<VoxelChange>& changes) {
+	                             { map.apply(update, changes) } -> std::same_as<void>;
+                             };
 
 /// Distance to the nearest obstacle (ESDF-like).
 template <class V>
