@@ -4,3 +4,11 @@ install/
 docs/api/
 benchmark.csv
 .vscode/
+# report build files
+report/*.aux
+report/*.log
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz
+report/*.pdf

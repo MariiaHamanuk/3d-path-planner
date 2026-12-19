@@ -1,0 +1,446 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% pdfLaTeX uses Times from IEEEtran; LuaLaTeX/XeLaTeX would fall back to the wider Latin Modern
+% (and the report would no longer fit in 4 pages), so they get the Times clone TeX Gyre Termes
+\usepackage{iftex}
+\ifPDFTeX\else
+  \usepackage{fontspec}
+  \setmainfont{TeX Gyre Termes}
+\fi
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\definecolor{diagpink}{HTML}{FFA9E5}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric}
+\usepackage[hidelinks]{hyperref}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+% inline code: class, function and setting names from the code base
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\begin{document}
+
+\title{3D Path Planner: A Modular Mapping, Planning and Control Pipeline for a Drone in Simulation}
+
+\author{\IEEEauthorblockN{Maksym Zhuk}
+\and
+\IEEEauthorblockN{Mariia Hamaniuk}
+\and
+\IEEEauthorblockN{Daryna Antoniuk}
+\and
+\IEEEauthorblockN{Nestor Leyko}
+}
+
+\maketitle
+
+\begin{abstract}
+3D Path Planner is a C++20 system that lets a simulated drone fly to a goal through
+an unknown three-dimensional environment. A depth camera and the drone pose are fused into a
+sparse log-odds occupancy grid. A global planner searches this grid for a route, a local planner
+turns the route into a smooth, time-parametrized trajectory that brakes for newly observed
+obstacles, and a commander thread sends the trajectory to an ArduPilot autopilot while guarding
+against stale data. The system is built around five replaceable interfaces that exchange immutable
+messages through typed topics, so each thread works on its own copy of the map without locks.
+Six global search algorithms are implemented behind one interface and compared offline and in
+flights through a simulated town. A* with the octile heuristic expands about nine times fewer
+voxels than Dijkstra's algorithm, Lazy
+Theta* gives the shortest paths, and sampling-based planners are the fastest but produce longer
+paths.
+\end{abstract}
+
+\begin{IEEEkeywords}
+path planning, unmanned aerial vehicle, occupancy grid, A*, RRT, trajectory generation, ROS 2
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}
+
+An unmanned aerial vehicle (UAV) that flies autonomously in a cluttered area has to solve three
+problems at once: build a map of what it sees, find a collision-free route through that map, and
+follow the route smoothly enough that the autopilot can track it. The map is never complete: most
+of the world is unknown when the flight starts, so the route has to be revised whenever the camera
+reveals an obstacle on it.
+
+This report describes 3D Path Planner, a system that solves these problems for a drone in
+the Gazebo simulator flown by ArduCopter software-in-the-loop (SITL)~\cite{ardupilot}. The
+work had two goals. The first is a pipeline in which every stage (sensor input, mapping, global
+planning, local planning, vehicle control) can be replaced without touching the others, so the
+same code can serve both goal-directed flight and, later, exploration of an enclosed area. The
+second is an comparison of global planning algorithms in three-dimensional setting, where the best route may go over, under or through an obstacle.
+Section~\ref{sec:arch} describes the pipeline, Sections~\ref{sec:mapping}--\ref{sec:local} the
+mapper and the planners, and Section~\ref{sec:results} the experiments.
+
+%======================================================================
+\section{System Overview}\label{sec:arch}
+
+\subsection{Setup}
+
+The drone carries a depth camera and a color camera, and the simulator provides its pose. Gazebo,
+ArduCopter SITL, the ROS 2~\cite{ros2} bridge and a Foxglove visualization bridge run in one Docker
+container. The planner itself is a ROS 2 package, but ROS types appear only in the input layer and
+the visualizers, and MAVSDK~\cite{mavsdk} types only in the vehicle layer. Every other header uses
+only Eigen, OpenCV and the standard library. Two test worlds are provided: a flat field and a
+$200\times200$\,m town with houses, mid-rise buildings, roads and cars.
+
+\subsection{Pipeline}
+
+The system is a pipeline of five interfaces (Fig.~\ref{fig:pipeline}). A \code{Reader} converts
+external messages into project types (stamped poses, images, calibrations), a \code{Mapper} fuses
+them into a map, a \code{GlobalPlanner} plans a route on the whole map, a \code{LocalPlanner}
+turns it into a short trajectory and asks for a new route when needed, and a \code{Vehicle}
+connects to the autopilot. A \code{CommanderThread} is the safety layer between the local planner
+and the vehicle. Mapping, both planners and the commander each run on their own thread.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=diagpink!60!black, fill=diagpink, rounded corners=2pt, minimum width=2.3cm,
+              minimum height=0.62cm, align=center, font=\footnotesize},
+  ext/.style={draw=diagpink!60!black, fill=diagpink!35, ellipse, minimum height=0.5cm, align=center,
+              font=\footnotesize},
+  lbl/.style={font=\scriptsize, midway},
+  >={Stealth[length=4pt]}, node distance=0.45cm and 0.5cm]
+  \node[ext] (sim) {Simulator};
+  \node[box, below=of sim] (reader) {Reader};
+  \node[box, below=of reader] (mapper) {Mapper};
+  \node[box, below left=0.6cm and -0.7cm of mapper] (global) {GlobalPlanner};
+  \node[box, below right=0.6cm and -0.7cm of mapper] (local) {LocalPlanner};
+  \node[box, below=of local] (cmd) {Commander};
+  \node[box, below=of cmd] (veh) {Vehicle};
+  \node[ext, left=0.6cm of veh] (ap) {Autopilot};
+  \draw[->] (sim) -- (reader);
+  \draw[->] (reader) -- node[lbl, right] {sensor frames} (mapper);
+  \draw[->] (mapper) -- node[lbl, left] {map} (global);
+  \draw[->] (mapper) -- node[lbl, right] {map} (local);
+  \draw[->] ([yshift=2pt]global.east) -- node[lbl, above] {path} ([yshift=2pt]local.west);
+  \draw[->] ([yshift=-2pt]local.west) -- node[lbl, below] {request} ([yshift=-2pt]global.east);
+  \draw[->] (local) -- node[lbl, right] {trajectory} (cmd);
+  \draw[->] (cmd) -- node[lbl, right] {setpoint} (veh);
+  \draw[->] (veh) -- (ap);
+\end{tikzpicture}
+\caption{The pipeline. Each box below the reader runs on its own thread; arrows are topics.
+Not drawn: the planners and the commander also read the drone pose.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Communication Between Threads}
+
+Threads exchange immutable messages. A \code{Topic<T>} is the publisher side: \code{publish()}
+runs on the publisher's thread and puts the message into the buffer of every subscriber. Each
+subscriber picks a policy when it subscribes:
+\begin{itemize}
+\item \code{LatestSlot} keeps only the newest message and never blocks; it is used for state
+such as the pose, the trajectory and the vehicle status;
+\item \code{BoundedQueue} keeps the last $n$ messages in order and drops (and counts) the
+oldest; it is used for streams such as depth images, map updates and replan requests;
+\item \code{HistoryBuffer} keeps the last $n$ messages sorted by stamp; it is used to find the
+pose at the time a depth image was taken.
+\end{itemize}
+A \code{Pipe} joins two topics in opposite directions between the global and the local
+planner: paths go down, replan requests go up. A \code{FrameSynchronizer} pairs each depth image
+with the pose interpolated at its stamp. Message types are constrained with C++20 concepts: every
+message has a \code{stamp}, and an answer carries the \code{id} of its request, so a stale answer
+is recognized and dropped.
+
+\subsection{Map Replication}
+
+Every reader of the map (each planner and the visualizer) keeps its own copy, held by a
+\code{MapClient}. The mapper publishes updates of two kinds: a \emph{keyframe} with the whole
+map, and a \emph{diff} with the voxels that changed since the previous update, tagged with the
+version it builds on (\code{from\_version}) and the version it produces (\code{to\_version}).
+A copy applies updates only inside \code{sync()}, which its owner calls from its own thread, so
+a planner reads its map without locks and the map never changes in the middle of a plan. If a
+diff does not fit because an update was lost, the copy waits for the next keyframe, which is
+repeated every 5\,s. This costs memory but removes all locking from the planners.
+
+\subsection{Time and Frames}
+
+Message stamps are simulation time, and every time step is taken from stamps; wall time only
+paces the loops, so the system stays correct when the simulator runs slower than real time. All
+positions are in a world frame with x east, y north and z up (ENU). ArduPilot uses its own
+north-east-down (NED) frame; only the vehicle implementation knows about it, finds its origin at
+startup and converts every setpoint on the way out.
+
+%======================================================================
+\section{Mapping}\label{sec:mapping}
+
+The map is a sparse voxel grid with 0.25\,m voxels, stored in a hash table. A voxel holds the
+log-odds of being occupied~\cite{moravec1985,octomap}; a voxel that was never observed is not stored
+and answers \emph{Unknown}. A voxel with positive log-odds is \emph{Occupied}, otherwise
+\emph{Free}.
+
+The \code{LogOddsMapper} casts a ray from the camera through every fourth pixel in both image
+directions. Voxels along the ray become more likely free, and the voxel at the measured depth more
+likely occupied:
+\begin{equation}
+L \leftarrow \min\bigl(L_{\max}, \max(L_{\min}, L + \ell)\bigr),\quad
+\ell \in \{\ell_{\text{hit}}, \ell_{\text{miss}}\},
+\label{eq:logodds}
+\end{equation}
+with $\ell_{\text{hit}}=0.85$, $\ell_{\text{miss}}=-0.4$, $L_{\min}=-2$ and $L_{\max}=3.5$. The
+clamps keep a voxel able to change its state quickly when the world changes. Within one frame
+each voxel is updated at most once, and a hit wins over a miss. Returns closer than 0.3\,m are
+ignored, rays are cut at 15\,m, and pixels without a return (for example the sky) clear free space
+only up to 6\,m, because the cost of a ray grows with its length.
+
+When the mapper falls behind, the short image queue drops the oldest image: the map should follow
+the newest data rather than lag. The rest of the system depends on the map only through concepts: \code{OccupancyMap}
+(occupancy at a point), \code{GridMap} (a regular voxel grid with index queries) and
+\code{ReplicatedMap} (can be copied through updates). A planner requires the weakest concept it
+can work with, so another map, for example a signed distance field, can be plugged in later.
+
+%======================================================================
+\section{Global Planning}\label{sec:global}
+
+A global planner answers a \code{ReplanRequest} (the drone position and a reason: no path,
+blocked or deviated) with a \code{GlobalPath}, a list of waypoints in the world frame. It must
+always answer: when no path exists it returns a path with status \emph{Failed}, so the local
+planner is never left waiting. The global planning thread is event-driven and keeps only the
+newest unanswered request.
+
+\subsection{Three Layers}
+
+Each planner is built from three layers that know only the layer below them:
+\begin{enumerate}
+\item the \emph{planner} talks to the system: it takes a request, builds the search space on its
+map copy, runs the algorithm and returns a path;
+\item the \emph{map adapter} turns the map into something an algorithm can search:
+\code{GridMapSearchSpace}, the voxels with their 26 neighbors, for graph search (with
+\code{GridLineOfSightCost} pricing straight lines for Lazy Theta*), and
+\code{ContinuousSearchSpace}, points and segments in metres, for sampling-based search and for
+the obstacle checks of the local planner;
+\item the \emph{algorithm} is pure search, constrained only by the concepts
+\code{SearchGraph} and \code{SamplingSpace}, so it can be unit-tested on tiny made-up worlds.
+\end{enumerate}
+
+\subsection{Algorithms}
+
+Six algorithms are implemented. A*~\cite{astar} expands the node with the smallest
+$f = g + h$, the cost so far plus an estimate of the cost left; Dijkstra's
+algorithm~\cite{dijkstra} is A* with $h=0$. Lazy Theta*~\cite{lazytheta} lets a node link straight to
+the parent of its neighbor when the line between them is free, which gives any-angle paths; the
+line is checked only when the node is expanded. RRT~\cite{rrt} grows a random tree from the start
+until it reaches the goal, RRT-Connect~\cite{rrtconnect} grows two trees towards each other, and
+RRT*~\cite{rrtstar} chooses the cheapest parent of every new node and rewires its neighbors through
+it, so its paths approach the shortest.
+
+\subsection{Heuristics}
+
+On a 26-connected grid with unit voxels, let $d_1 \le d_2 \le d_3$ be the sorted absolute index
+differences between a voxel and the goal. The \emph{octile} heuristic is the exact cost on an
+empty grid: space diagonals first, then face diagonals, then straight steps,
+\begin{equation}
+h_{\text{oct}} = (\sqrt{3}-\sqrt{2})\,d_1 + (\sqrt{2}-1)\,d_2 + d_3 .
+\label{eq:octile}
+\end{equation}
+It is admissible and the tightest of the four, so it is the default. The Euclidean distance is
+admissible but lower, so A* expands more. The Manhattan distance $d_1+d_2+d_3$ overestimates with
+diagonal steps: A* becomes much faster but loses optimality. The zero heuristic gives Dijkstra.
+Lazy Theta* uses the Euclidean heuristic, because its paths are not tied to the grid and the
+octile estimate could overestimate them.
+
+\subsection{Safety and Cost Settings}
+
+The adapters add what a real drone needs. A voxel or point is free only if the ball of radius
+0.5\,m (the \emph{margin}) around it is free. Because the map is built during the flight,
+unknown space is treated as free by default; the local planner asks for a new path when such a
+path turns out to be blocked. The cost of a move between two voxels is a pluggable function; the
+default, \code{LengthCost}, is the length of the move, multiplied by an \emph{unknown cost}
+factor through unknown space and increased by a \emph{climb cost} per unit of climb, which makes
+A* fly around an obstacle instead of over it. A cost is never below the straight distance, so
+every admissible heuristic stays admissible. The map is unbounded, so the search is limited to
+the box around the drone and the goal, grown by 10\,m and clipped to altitudes between 1\,m and
+30\,m. A start that is not free is moved to the nearest free point within 2\,m that the drone
+can reach in a straight line. The planner keeps only the turning points of a grid path as
+waypoints.
+
+%======================================================================
+\section{Local Planning}\label{sec:local}
+
+The local planner runs at 20\,Hz. Each cycle it may publish a trajectory, a list of setpoints
+(position, velocity and acceleration feed-forward, yaw) 0.1\,s apart covering the next
+$T = 3$\,s, and it may send a replan request. The \code{TrajectoryLocalPlanner} works as follows.
+
+\subsection{Path Smoothing}
+
+A new route is first joined to the path the drone is already on. It is then shortened by
+replacing waypoints with straight lines wherever two waypoints see each other, its corners are
+rounded over 2\,m before and after each corner, and it is resampled every 0.25\,m. Shortening and
+rounding keep the global planner's margin of 1\,m, so smoothing never brings the path closer to
+obstacles than the global planner did.
+
+\subsection{Speed Profile}
+
+Every sample of the path gets a speed limit. On a curve of radius $r$ the speed is limited by the
+lateral acceleration $a_{\text{lat}}$,
+\begin{equation}
+v \le \sqrt{a_{\text{lat}}\, r},
+\label{eq:curve}
+\end{equation}
+and the vertical speed by $v_z \le 2$\,m/s. Near obstacles (closer than 1.5\,m) the speed is at
+most 2.5\,m/s. When the drone moves more than the camera half field of view (0.5\,rad) away from
+the direction it looks in, it flies blind and is limited to 0.7\,m/s until its yaw has caught
+up; yaw looks 2\,m ahead along the path, so the drone turns before a corner. The profile then
+accelerates with $a_{\max} = 2.5$\,m/s$^2$ up to $v_{\max}=5$\,m/s and brakes before corners,
+obstacles and the goal, so that the drone at speed $v$ needs the braking distance
+\begin{equation}
+d_{\text{brake}} = \frac{v^2}{2\,a_{\max}} .
+\label{eq:brake}
+\end{equation}
+These limits are chosen well inside those of the autopilot: a trajectory at its limits is flown
+late and too fast, and the drone overshoots every stop.
+
+\subsection{Obstacles and Replanning}
+
+The planner checks the next 30\,m of the path against its own copy of the map, with a margin
+smaller than the global one. It plans to stop 1\,m before the first point of the path inside the
+margin. An obstacle found closer than $d_{\text{brake}}$ is braked for with up to
+4.5\,m/s$^2$, ending at least 0.3\,m before the first occupied voxel. A stop never depends on
+the global planner: the drone brakes, hovers where it stopped and asks for a new route. To make
+the new route leave the old one before the obstacle, a \emph{blocked} request is sent from the
+point the plan will reach 1\,s later.
+
+Every cycle continues the previous plan at the time of the newest pose, so position, speed and
+yaw stay continuous, also across a change of route. When the drone is more than 1\,m away from
+the planned point, or moves more than 1\,m/s faster or slower than planned, the plan restarts
+from where the drone really is, so every stop is planned from the real state. A drone more than
+2\,m from the path asks for a new route (\emph{deviated}). Routes are requested only from points
+with the full global margin around them; a drone that stopped closer to an obstacle first moves
+slowly to the nearest such point. After a failed answer it waits 1\,s before asking again.
+
+The planner always returns a trajectory, a hover trajectory if nothing else.
+
+%======================================================================
+\section{Commander and Vehicle}
+
+The commander runs at 50\,Hz regardless of the planner. In each cycle it either sends nothing,
+follows the trajectory, or holds position. It sends nothing unless the vehicle is connected,
+armed, has its frames ready and is in the external-control mode, so it never fights a pilot or an
+autopilot failsafe. Otherwise it samples the trajectory at the stamp of the newest pose and sends
+the interpolated setpoint. If the trajectory is older than 0.5\,s of simulation time, has run
+out, or the pose has not advanced for 200\,ms of wall time, it holds the position at which it
+noticed the problem. Silence of the planner is therefore treated as failure and stops the drone.
+\code{MavsdkVehicle} implements the vehicle interface with MAVSDK offboard control.
+
+%======================================================================
+\section{Evaluation}\label{sec:results}
+
+\subsection{Offline Benchmark}
+
+An offline benchmark tool (part of an earlier version of the code) planned once from the start to
+the goal of five box scenes, each requiring a different 3D manoeuvre: \emph{open field} (a few
+pillars), \emph{wall} (a 6\,m wall, shorter to fly over than around), \emph{window} (a 20\,m wall
+with one opening at 8--12\,m), \emph{low passage} (a 20\,m wall with a 3\,m high gap) and
+\emph{city ceiling} ($4\times4$ blocks of 10\,m and 25\,m buildings under a 15\,m ceiling). The
+whole scene was known to the planners. Table~\ref{tab:city} shows the hardest scene; sampling
+planners were averaged over 5 seeds.
+
+\begin{table}[htbp]
+\caption{Offline Benchmark, City Ceiling Scene (0.5\,m voxels)}
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Planner} & \textbf{Expanded} & \textbf{Time} & \textbf{Length} & \textbf{Waypts.} \\
+\midrule
+A*, octile & 72\,000 & 0.36\,s & 113\,m & 32 \\
+Dijkstra & 670\,000 & 5.8\,s & 113\,m & -- \\
+A*, Manhattan & 200 & 3\,ms & $\approx$117\,m & -- \\
+Lazy Theta* & -- & 1.7\,s & 107\,m & 8 \\
+\bottomrule
+\end{tabular}
+\label{tab:city}
+\end{center}
+\end{table}
+
+The octile heuristic lets A* expand about nine times fewer voxels than Dijkstra's algorithm for
+the same path, while the inadmissible Manhattan heuristic is far faster but about 4\,m longer.
+Lazy Theta* gives the shortest paths with the fewest waypoints in every scene. RRT and
+RRT-Connect find a path in a few milliseconds, but 20--50\,\% longer than A*'s; RRT* closes most
+of the gap (6--20\,\% longer) in 35--70\,ms. The search is truly 3D: in the wall scene the
+shortest path climbs over the wall, but with a climb cost of 2 it goes around (3\,m longer).
+
+\subsection{Flights in the Town}
+
+Each planner then flew the drone three times in the $200\times200$\,m town, from the take-off
+point to the goal $(-50, -50, 5)$\,m, about 71\,m away, with the full pipeline: mapping from the
+depth camera, replanning and the trajectory local planner. A run ends when the drone reaches the
+goal, or after 300\,s. A profiler recorded the duration of every call (Table~\ref{tab:flights}).
+
+\begin{table}[htbp]
+\caption{Flights in the Town (3 Runs per Planner)}
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Planner} & \textbf{Plans/flight} & \textbf{Plan time} & \textbf{Flight} \\
+\midrule
+A*, octile & 11.7 & 6.8 / 27\,ms & 23--26\,s \\
+Lazy Theta* & 16.0 & 9.6 / 46\,ms & 23--30\,s \\
+Dijkstra & 137.3 & 2.2 / 3.1\,s & $>$300\,s \\
+RRT & 5.3 & 2.4 / 3.2\,ms & 20--21\,s \\
+RRT-Connect & 4.3 & 0.8 / 1.9\,ms & 21--23\,s \\
+RRT* & 5.7 & 74 / 84\,ms & 20--21\,s \\
+\bottomrule
+\multicolumn{4}{@{}l}{\footnotesize Plan time: median / maximum over all plans of the three runs.}\\
+\multicolumn{4}{@{}l}{\footnotesize Flight: shortest--longest of the three runs.}
+\end{tabular}
+\label{tab:flights}
+\end{center}
+\end{table}
+
+All planners except Dijkstra's algorithm reached the goal in every run, in 20--30\,s, with plans
+of a few milliseconds (RRT*: 74\,ms). Dijkstra's algorithm needed about 2.2\,s per plan; it
+replanned about 140 times per run, so its planner was busy for the whole flight, and it never
+reached the goal within 300\,s. In one Lazy Theta*
+run the drone ended up inside the margin of an obstacle and spent about 11\,s escaping. A cycle
+of the local planner takes 0.5\,ms (0.7\,ms at the 95th percentile) and integrating a depth image
+about 9\,ms, well within the 50\,ms cycle.
+
+\subsection{Testing}
+
+About 160 unit tests in 21 files cover every component; a planner is tested with a fake map
+and a fake vehicle, without the simulator.
+
+%======================================================================
+\section{Limitations and Future Work}
+
+Every replan is a new search from scratch; an incremental algorithm such as D* Lite~\cite{dstarlite}
+would reuse the previous search. Unknown space is free by default, so a global path can go where
+the camera has never looked, most often above or below the drone, and the local planner has to
+catch it. The occupancy map gives no distance to the nearest obstacle, so gradient-based
+trajectory optimization needs a future signed distance field. The next step is an exploration
+planner in place of the goal-directed one.
+
+%======================================================================
+\section{Conclusion}
+
+3D Path Planner flies a simulated drone to a goal through an unknown 3D environment with a
+pipeline of replaceable components. Replicating the map instead of sharing it keeps every planner
+free of locks, and C++20 concepts let a new map or algorithm be added without changing the rest.
+The benchmark confirms the classical trade-offs in a truly 3D setting: a tight admissible
+heuristic gives the largest speed-up, any-angle search the shortest paths, and sampling the
+fastest but longest ones.
+
+\section*{Acknowledgment}
+
+The authors thank their mentor Daria Minieieva for guidance throughout the project.
+
+\begin{thebibliography}{00}
+\bibitem{astar} P. E. Hart, N. J. Nilsson, and B. Raphael, ``A formal basis for the heuristic determination of minimum cost paths,'' IEEE Trans. Syst. Sci. Cybern., vol. 4, no. 2, pp. 100--107, 1968.
+\bibitem{dijkstra} E. W. Dijkstra, ``A note on two problems in connexion with graphs,'' Numerische Mathematik, vol. 1, pp. 269--271, 1959.
+\bibitem{lazytheta} A. Nash, S. Koenig, and C. Tovey, ``Lazy Theta*: Any-angle path planning and path length analysis in 3D,'' in Proc. AAAI Conf. Artificial Intelligence, 2010, pp. 147--154.
+\bibitem{rrt} S. M. LaValle, ``Rapidly-exploring random trees: A new tool for path planning,'' Computer Science Dept., Iowa State Univ., Tech. Rep. TR 98-11, 1998.
+\bibitem{rrtconnect} J. J. Kuffner and S. M. LaValle, ``RRT-Connect: An efficient approach to single-query path planning,'' in Proc. IEEE Int. Conf. Robotics and Automation, 2000, pp. 995--1001.
+\bibitem{rrtstar} S. Karaman and E. Frazzoli, ``Sampling-based algorithms for optimal motion planning,'' Int. J. Robotics Research, vol. 30, no. 7, pp. 846--894, 2011.
+\bibitem{dstarlite} S. Koenig and M. Likhachev, ``D* Lite,'' in Proc. AAAI Conf. Artificial Intelligence, 2002, pp. 476--483.
+\bibitem{moravec1985} H. Moravec and A. Elfes, ``High resolution maps from wide angle sonar,'' in Proc. IEEE Int. Conf. Robotics and Automation, 1985, pp. 116--121.
+\bibitem{octomap} A. Hornung, K. M. Wurm, M. Bennewitz, C. Stachniss, and W. Burgard, ``OctoMap: An efficient probabilistic 3D mapping framework based on octrees,'' Autonomous Robots, vol. 34, no. 3, pp. 189--206, 2013.
+\bibitem{ros2} S. Macenski, T. Foote, B. Gerkey, C. Lalancette, and W. Woodall, ``Robot Operating System 2: Design, architecture, and uses in the wild,'' Science Robotics, vol. 7, no. 66, 2022.
+\bibitem{ardupilot} ArduPilot Dev Team, ``ArduPilot,'' [Online]. Available: \url{https://ardupilot.org}
+\bibitem{mavsdk} MAVSDK Dev Team, ``MAVSDK,'' [Online]. Available: \url{https://mavsdk.mavlink.io}
+\end{thebibliography}
+
+\end{document}

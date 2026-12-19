@@ -1,4 +1,5 @@
-# Builds the Doxygen API reference and publishes it with GitHub Pages.
+# Builds the Doxygen API reference and the report (report/report.tex -> report.pdf) and publishes
+# both with GitHub Pages. The report is at https://<owner>.github.io/<repository>/report.pdf.
 # One-time setup in the repository: Settings -> Pages -> Source: "GitHub Actions".
 # The site is then at https://<owner>.github.io/<repository>/.
 name: docs
@@ -27,6 +28,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends doxygen graphviz
       - name: Generate the reference
         run: doxygen Doxyfile
+      - name: Build the report
+        uses: xu-cheng/latex-action@v3
+        with:
+          root_file: report.tex
+          working_directory: report
+      - name: Add the report to the site
+        run: cp report/report.pdf docs/api/report.pdf
+      - name: Keep the report PDF (also for pull requests)
+        uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: report/report.pdf
       - name: Upload the site
         uses: actions/upload-pages-artifact@v3
         with:
