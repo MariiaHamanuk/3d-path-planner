@@ -148,7 +148,7 @@ struct DStarLiteConfig {
  */
 template <class M, class H = OctileHeuristic, class Cost = LengthCost>
     requires ChangeReportingMap<M> && SearchHeuristic<H> && MoveCost<Cost>
-class DStarLiteGlobalPlanner : public GlobalPlanner<M, ReplanRequest, GlobalPath> {
+class DStarLiteGlobalPlanner : public GlobalPlanner<M> {
 public:
 	using Space = GridMapSearchSpace<M, Cost>;
 	using Search = DStarLite<Space, H>;
@@ -163,7 +163,7 @@ public:
 	 */
 	DStarLiteGlobalPlanner(MapClient<M>& map, UavClient& uav, Eigen::Vector3d goal, SearchPlannerConfig config = {},
 	                       DStarLiteConfig d_star_lite = {}, H heuristic = {}, Cost cost = {})
-	    : GlobalPlanner<M, ReplanRequest, GlobalPath>(map, uav),
+	    : GlobalPlanner<M>(map, uav),
 	      m_config(config),
 	      m_d_star_lite(d_star_lite),
 	      m_heuristic(std::move(heuristic)),

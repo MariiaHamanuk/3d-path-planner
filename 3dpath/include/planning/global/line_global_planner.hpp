@@ -16,7 +16,7 @@ namespace path3d {
  *
  * Tutorial: docs/tutorial_line_planner.md.
  */
-class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap, ReplanRequest, GlobalPath> {
+class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap> {
 public:
 	LineGlobalPlanner(MapClient<LogOddsGridMap>& map, UavClient& uav, Eigen::Vector3d goal)
 	    : GlobalPlanner(map, uav), m_goal(std::move(goal)) {}

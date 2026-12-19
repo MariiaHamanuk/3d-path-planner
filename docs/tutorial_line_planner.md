@@ -63,7 +63,7 @@ Create `3dpath/include/planning/my_planners.hpp`:
 
 using namespace path3d;
 
-class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap, ReplanRequest, GlobalPath> {
+class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap> {
 public:
 	LineGlobalPlanner(MapClient<LogOddsGridMap>& map, UavClient& uav)
 	    : GlobalPlanner(map, uav) {}
@@ -75,12 +75,12 @@ public:
 	}
 };
 
-class LineLocalPlanner : public LocalPlanner<LogOddsGridMap, GlobalPath, ReplanRequest> {
+class LineLocalPlanner : public LocalPlanner<LogOddsGridMap> {
 public:
 	LineLocalPlanner(MapClient<LogOddsGridMap>& map, UavClient& uav)
 	    : LocalPlanner(map, uav) {}
 
-	LocalStep<ReplanRequest> plan(const GlobalPath* new_route) override {
+	LocalStep plan(const GlobalPath* new_route) override {
 		return {};  // do nothing yet
 	}
 };
@@ -88,8 +88,8 @@ public:
 
 What is going on here:
 
-- `GlobalPlanner<LogOddsGridMap, ReplanRequest, GlobalPath>` says: this planner works with the log-odds map, it receives `ReplanRequest`s and answers with `GlobalPath`s.
-- `LocalPlanner<LogOddsGridMap, GlobalPath, ReplanRequest>` has the same three types, but in another order: it receives `GlobalPath`s and sends `ReplanRequest`s. Take care not to mix the order up.
+- `GlobalPlanner<LogOddsGridMap>` says: this planner works with the log-odds map. It receives `ReplanRequest`s and answers with `GlobalPath`s.
+- `LocalPlanner<LogOddsGridMap>` works with the same map. It receives `GlobalPath`s and sends `ReplanRequest`s.
 - A planner is created with two helpers, passed to the base class:
   - a `MapClient`, which is the planner's own copy of the map. It is available as `m_map.map()`.
   - a `UavClient`, which tells where the drone is. It is available as `m_uav.pose()` and `m_uav.position()`.
@@ -141,8 +141,8 @@ int main() {
 
 	// 4. The threads that run the planners, and the link between them.
 	Pipe<GlobalPath, ReplanRequest> pipe;
-	GlobalPlanningThread<Map, GlobalPath, ReplanRequest> global_thread(global_planner, pipe, std::nullopt);
-	LocalPlanningThread<Map, GlobalPath, ReplanRequest> local_thread(local_planner, pipe, trajectories);
+	GlobalPlanningThread<Map> global_thread(global_planner, pipe, std::nullopt);
+	LocalPlanningThread<Map> local_thread(local_planner, pipe, trajectories);
 	global_thread.start();
 	local_thread.start();
 
@@ -187,7 +187,7 @@ Now the global planner gets some logic. It needs to know where to go, so we give
 Replace the global planner in `my_planners.hpp` with:
 
 @code{.cpp}
-class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap, ReplanRequest, GlobalPath> {
+class LineGlobalPlanner : public GlobalPlanner<LogOddsGridMap> {
 public:
 	LineGlobalPlanner(MapClient<LogOddsGridMap>& map, UavClient& uav, Eigen::Vector3d goal)
 	    : GlobalPlanner(map, uav), m_goal(goal) {}
@@ -231,12 +231,12 @@ The local planner does three things in each cycle:
 Replace the local planner in `my_planners.hpp` with:
 
 @code{.cpp}
-class LineLocalPlanner : public LocalPlanner<LogOddsGridMap, GlobalPath, ReplanRequest> {
+class LineLocalPlanner : public LocalPlanner<LogOddsGridMap> {
 public:
 	LineLocalPlanner(MapClient<LogOddsGridMap>& map, UavClient& uav, double speed = 2.0)
 	    : LocalPlanner(map, uav), m_speed(speed) {}
 
-	LocalStep<ReplanRequest> plan(const GlobalPath* new_route) override {
+	LocalStep plan(const GlobalPath* new_route) override {
 		const StampedPose pose = *m_uav.pose();  // prepare() guarantees there is a pose
 
 		// A new path arrived: remember its two ends.
@@ -248,11 +248,7 @@ public:
 
 		// No path yet: ask for one.
 		if (!m_has_route) {
-			ReplanRequest request;
-			request.stamp = pose.stamp;
-			request.reason = ReplanReason::NoPath;
-			request.position = pose.pose.position;
-			return {request, std::nullopt};
+			return {ReplanRequest{.stamp = pose.stamp, .reason = ReplanReason::NoPath, .position = pose.pose.position}, std::nullopt};
 		}
 
 		// Where is the drone on the line, and which way does the line go?
@@ -264,7 +260,8 @@ public:
 		// Plan the next two seconds: a point every 0.1 s along the line.
 		Trajectory trajectory;
 		trajectory.stamp = pose.stamp;
-		for (double t = 0.0; t <= 2.0; t += 0.1) {
+		for (int k = 0; k <= 20; ++k) {
+			const double t = 0.1 * k;
 			const double travelled = std::min(progress + m_speed * t, length);
 			Setpoint point;
 			point.stamp = pose.stamp + t;
@@ -365,7 +362,34 @@ while ((*uav.position() - goal).norm() > 0.5) {
 }
 @endcode
 
-When the program ends, the drone stays where it is. You can read the whole program in `3dpath/apps/line_planner_demo.cpp`.
+When the program ends, the drone stays where it is.
+
+## Shortcut: let Pipeline wire it {#tutorial_pipeline}
+
+Steps 2 and 5 wire everything by hand, so you can see how the parts fit. `path3d::Pipeline` does the same wiring, in the same order, from one factory for each part you can change. The finished demo `3dpath/apps/line_planner_demo.cpp` uses it:
+
+@code{.cpp}
+#include "io/mavsdk_vehicle.hpp"
+#include "io/sim_reader.hpp"
+#include "pipeline/factories.hpp"
+#include "pipeline/pipeline.hpp"
+#include "planning/my_planners.hpp"
+
+Pipeline<LogOddsGridMap> pipeline({.mapper = init::log_odds_mapper({}),
+                                   .reader = init::sim_reader({}),
+                                   .vehicle = init::mavsdk_vehicle({}),
+                                   .global_planner = init::global_planner<LineGlobalPlanner>(),
+                                   .local_planner = init::local_planner<LineLocalPlanner>(2.0)});  // the speed, m/s
+
+pipeline.wait_until_ready();
+const Eigen::Vector3d start = *pipeline.uav().position();
+pipeline.fly_to(start + Eigen::Vector3d(10, 0, 0));
+@endcode
+
+- The arguments of `init::global_planner<P>()` and `init::local_planner<P>()` go to the planner's constructor, after `map` and `uav` (and after the `goal` for the global planner).
+- `fly_to()` creates the planners with the goal and starts their threads.
+- A planner with another constructor gets its own lambda instead of an `init::` factory.
+- To change the settings of the threads, pass a `PipelineConfig` as the second argument.
 
 ## Step 6: do not fly into things {#tutorial_step6}
 
@@ -375,11 +399,7 @@ In the local planner, check each point of the trajectory. If a point is inside a
 
 @code{.cpp}
 if (m_map.map().occupancy(point.position) == Occupancy::Occupied) {
-	ReplanRequest request;
-	request.stamp = pose.stamp;
-	request.reason = ReplanReason::Blocked;
-	request.position = pose.pose.position;
-	return {request, std::nullopt};
+	return {ReplanRequest{.stamp = pose.stamp, .reason = ReplanReason::Blocked, .position = pose.pose.position}, std::nullopt};
 }
 @endcode
 

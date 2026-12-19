@@ -57,4 +57,13 @@ private:
 	TimeSec m_last_pose_stamp = -1.0;
 };
 
+namespace init {
+
+/// Factory of a SimReader for Pipeline. Builds it first of the ROS nodes: it brings up rclcpp.
+inline auto sim_reader(SimReaderConfig config) {
+	return [config](SensorTopics& out) -> std::unique_ptr<Reader> { return std::make_unique<SimReader>(config, out); };
+}
+
+}
+
 }

@@ -2,18 +2,17 @@
 
 #include "pipeline/clients.hpp"
 #include "mapping/map_view.hpp"
-#include "planning/core/plan_protocol.hpp"
 
 namespace path3d {
 
 /**
- * @brief Computes a plan in answer to a replanning request R. Called only when a request arrives
+ * @brief Computes a global path in answer to a replanning request. Called only when a request arrives
  * (and once at start, with the initial request), never on a timer. Reads the map through its
  * MapClient and the current drone position through its UavClient. The map copy (m_map.map())
  * is brought up to date by prepare() and never changes during plan(), so the whole plan is
  * made on one consistent map. Times are sim time from message stamps, never the wall clock.
  */
-template <ReplicatedMap M, PlanRequest R, PlanAnswer P>
+template <ReplicatedMap M>
 class GlobalPlanner {
 public:
 	virtual ~GlobalPlanner() = default;
@@ -27,7 +26,7 @@ public:
 	/// The answer to `request`. Always returns one: when no path exists, return a plan that says so
 	/// (for GlobalPath: status Failed), so the local planner is never left waiting. The thread fills
 	/// in `request_id` and publishes the result.
-	virtual P plan(const R& request) = 0;
+	virtual GlobalPath plan(const ReplanRequest& request) = 0;
 
 protected:
 	/**

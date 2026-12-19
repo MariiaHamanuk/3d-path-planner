@@ -3,7 +3,6 @@
 #include "planning/global/algorithms/a_star.hpp"
 #include "planning/global/algorithms/d_star_lite.hpp"
 #include "planning/global/d_star_lite_global_planner.hpp"
-#include "planning/global/global_planner_factory.hpp"
 #include "planning/search_spaces/continuous_search_space.hpp"
 
 #include <gtest/gtest.h>
@@ -515,10 +514,4 @@ TEST(DStarLiteGlobalPlanner, FailsForAWalledInGoalAndRecoversWhenItOpens) {
 	const GlobalPath opened = planner.plan(request_from({0, 0, 3}));
 	ASSERT_EQ(opened.status, PlanStatus::Ok);
 	expect_clear(world.map.map(), opened);
-}
-
-TEST(GlobalPlannerFactory, MakesDStarLite) {
-	World world;
-	EXPECT_TRUE(make_global_planner("dstar", world.map, world.uav, {10, 0, 2}));
-	EXPECT_TRUE(make_global_planner("d_star_lite", world.map, world.uav, {10, 0, 2}));
 }
