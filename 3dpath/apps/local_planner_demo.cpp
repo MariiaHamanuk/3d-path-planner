@@ -5,7 +5,7 @@
  * Usage: ros2 run path3d local_planner_demo <x> <y> <z> [world] [planner]
  *   x y z    the goal in the world frame (ENU: x east, y north, z up), m
  *   world    default | city (must be the world the simulation runs)
- *   planner  astar (default) | theta | dijkstra | rrt | rrt_star | rrt_connect
+ *   planner  astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
  *
  * Before you run it: arm the drone, take off and put it in GUIDED mode (for example with
  * QGroundControl's Takeoff, or in MAVProxy: `mode guided`, `arm throttle`, `takeoff 5`). At the goal

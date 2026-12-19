@@ -103,6 +103,8 @@ if(BUILD_TESTING)
   target_link_libraries(search_planners_test path3d)
   ament_add_gtest(trajectory_local_planner_test test/trajectory_local_planner_test.cpp)
   target_link_libraries(trajectory_local_planner_test path3d)
+  ament_add_gtest(d_star_lite_test test/d_star_lite_test.cpp)
+  target_link_libraries(d_star_lite_test path3d)
 endif()
 
 ament_export_targets(export_path3d HAS_LIBRARY_TARGET)

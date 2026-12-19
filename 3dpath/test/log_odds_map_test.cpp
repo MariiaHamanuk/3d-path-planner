@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <vector>
+
 
 using namespace path3d;
 
@@ -9,6 +12,7 @@ static_assert(ReplicatedMap<LogOddsGridMap>);
 static_assert(GridMap<LogOddsGridMap>);
 static_assert(BallOccupancyMap<LogOddsGridMap>);
 static_assert(GridBallOccupancyMap<LogOddsGridMap>);
+static_assert(ChangeReportingMap<LogOddsGridMap>);
 
 namespace {
 
@@ -73,6 +77,65 @@ TEST(LogOddsGridMap, KeyframeReplacesAndDiffOverwrites) {
 	map.apply({.to_version = 3, .keyframe = true, .cells = {{5, 5, 5, 2.0f}}});
 	EXPECT_EQ(map.known_count(), 1u);
 	EXPECT_EQ(map.occupancy_at({0, 0, 0}), Occupancy::Unknown);
+}
+
+/// An update of the given cells.
+LogOddsUpdate cells_update(bool keyframe, std::vector<LogOddsCell> cells, double resolution = 0.5) {
+	LogOddsUpdate update;
+	update.keyframe = keyframe;
+	update.resolution = resolution;
+	update.cells = std::move(cells);
+	return update;
+}
+
+/// The change of `index` in `changes`, if there is one.
+std::optional<VoxelChange> change_of(const std::vector<VoxelChange>& changes, const Eigen::Vector3i& index) {
+	for (const VoxelChange& change : changes) {
+		if (change.index == index) return change;
+	}
+	return std::nullopt;
+}
+
+TEST(LogOddsGridMap, DiffReportsTheVoxelsWhoseOccupancyChanged) {
+	LogOddsGridMap map;
+	map.apply(cells_update(true, {{.x = 0, .log_odds = 2.0f}, {.x = 1, .log_odds = -1.0f}}));
+	std::vector<VoxelChange> changes;
+	map.apply(cells_update(false, {{.x = 0, .log_odds = 1.0f},     /// Occupied, still
+	                               {.x = 1, .log_odds = 0.5f},     /// Free -> Occupied
+	                               {.x = 2, .log_odds = -0.4f}}),  /// Unknown -> Free
+	          changes);
+	EXPECT_EQ(changes.size(), 2u);
+	EXPECT_FALSE(change_of(changes, {0, 0, 0}));
+	const auto blocked = change_of(changes, {1, 0, 0});
+	ASSERT_TRUE(blocked);
+	EXPECT_EQ(blocked->before, Occupancy::Free);
+	EXPECT_EQ(blocked->after, Occupancy::Occupied);
+	const auto seen = change_of(changes, {2, 0, 0});
+	ASSERT_TRUE(seen);
+	EXPECT_EQ(seen->before, Occupancy::Unknown);
+	EXPECT_EQ(seen->after, Occupancy::Free);
+	/// the same contents as a plain apply()
+	EXPECT_EQ(map.occupancy_at({1, 0, 0}), Occupancy::Occupied);
+	EXPECT_FLOAT_EQ(map.log_odds_at({0, 0, 0}), 1.0f);
+}
+
+TEST(LogOddsGridMap, KeyframeReportsWhatItChangesIncludingVoxelsItDropped) {
+	LogOddsGridMap map;
+	map.apply(cells_update(true, {{.x = 0, .log_odds = 2.0f}, {.x = 1, .log_odds = -1.0f}, {.x = 2, .log_odds = 2.0f}}));
+	std::vector<VoxelChange> changes;
+	map.apply(cells_update(true, {{.x = 0, .log_odds = 2.5f}, {.x = 1, .log_odds = 1.0f}, {.x = 3, .log_odds = -1.0f}}), changes);
+	EXPECT_EQ(changes.size(), 3u);
+	EXPECT_EQ(change_of(changes, {1, 0, 0})->after, Occupancy::Occupied);
+	EXPECT_EQ(change_of(changes, {2, 0, 0})->before, Occupancy::Occupied);
+	EXPECT_EQ(change_of(changes, {2, 0, 0})->after, Occupancy::Unknown);
+	EXPECT_EQ(change_of(changes, {3, 0, 0})->after, Occupancy::Free);
+	EXPECT_EQ(map.occupancy_at({2, 0, 0}), Occupancy::Unknown);
+
+	/// a keyframe of another resolution re-indexes the grid: nothing is reported
+	changes.clear();
+	map.apply(cells_update(true, {{.x = 5, .log_odds = 2.0f}}, 0.25), changes);
+	EXPECT_TRUE(changes.empty());
+	EXPECT_DOUBLE_EQ(map.resolution(), 0.25);
 }
 
 TEST(LogOddsMapper, WallIsOccupiedAndTheSpaceBeforeItIsFree) {
