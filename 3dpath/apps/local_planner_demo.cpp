@@ -19,6 +19,7 @@
  * (/planner/path), the smoothed local path (/planner/local_path), the trajectory
  * (/planner/trajectory) and the stop point (/planner/stop_point).
  */
+#include "core/logging.hpp"
 #include "io/mavsdk_vehicle.hpp"
 #include "io/sim_reader.hpp"
 #include "mapping/log_odds_mapper.hpp"
@@ -35,12 +36,14 @@
 #include <cmath>
 #include <csignal>
 #include <cstdio>
+#include <format>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -53,10 +56,10 @@ void on_signal(int) { g_interrupted = true; }
 double degrees(double radians) { return radians * 180.0 / std::numbers::pi; }
 
 /**
- * @brief Prints the events of a flight that tell why it went wrong, from the local planner's
+ * @brief Logs the events of a flight that tell why it went wrong, from the local planner's
  * reports and the requests it sends. Times are sim time since the first report.
  */
-class FlightLog {
+class FlightLog : public path3d::LogConsumer {
 public:
 	/// Thresholds of the warnings.
 	struct Limits {
@@ -69,24 +72,25 @@ public:
 	FlightLog(path3d::Topic<path3d::TrajectoryPlannerReport>& reports, path3d::Topic<path3d::ReplanRequest>& requests, Limits limits)
 	    : m_reports(reports.subscribe_queue(1024)), m_requests(requests.subscribe_queue(64)), m_limits(limits) {}
 
-	/// Prints the events since the last call.
-	void update() {
+	/// Logs the events since the last call.
+	void process() override {
 		while (auto request = m_requests->pop(0ms)) {
 			m_request_stamps[request->id] = request->stamp;
-			std::printf("[%7.2f] request #%llu (%s) from (%.1f %.1f %.1f)\n", time(request->stamp), static_cast<unsigned long long>(request->id),
-			            path3d::to_string(request->reason), request->position.x(), request->position.y(), request->position.z());
+			log(request->stamp, path3d::LogLevel::Info,
+			    std::format("request #{} ({}) from ({:.1f} {:.1f} {:.1f})", request->id, path3d::to_string(request->reason), request->position.x(),
+			                request->position.y(), request->position.z()));
 		}
 		while (auto report = m_reports->pop(0ms)) take(*report);
-		std::fflush(stdout);
 	}
 
 	/// One line about now.
 	void status(const Eigen::Vector3d& goal) const {
 		if (!m_last) return;
 		const path3d::TrajectoryPlannerReport& r = *m_last;
-		std::printf("[%7.2f] goal in %.1f m | %s, commanded %.1f m/s, flying %.1f m/s, %.2f m from the plan | map age %.2f s | clearance %s\n",
-		            time(r.stamp), (r.position - goal).norm(), path3d::to_string(r.state), r.velocity.norm(), r.actual_velocity.norm(),
-		            r.tracking_error, r.map_age, distance(r.clearance).c_str());
+		log(r.stamp, path3d::LogLevel::Info,
+		    std::format("goal in {:.1f} m | {}, commanded {:.1f} m/s, flying {:.1f} m/s, {:.2f} m from the plan | map age {:.2f} s | clearance {}",
+		                (r.position - goal).norm(), path3d::to_string(r.state), r.velocity.norm(), r.actual_velocity.norm(), r.tracking_error,
+		                r.map_age, path3d::format_distance(r.clearance)));
 	}
 
 	/// The planner has brought the drone to the goal.
@@ -94,46 +98,55 @@ public:
 
 	/// What happened over the whole flight.
 	void summary() const {
-		std::printf("summary: %zu blocked (%zu emergency stops), closest to an obstacle %s, oldest map %.2f s, %zu cycles flying blind, "
-		            "%zu plan restarts from the real drone (farthest %.2f m from the plan)\n",
-		            m_blocked_count, m_emergency_count, distance(m_closest).c_str(), m_oldest_map, m_blind_cycles, m_resync_count, m_worst_tracking);
+		const std::string line = std::format(
+		    "summary: {} blocked ({} emergency stops), closest to an obstacle {}, oldest map {:.2f} s, {} cycles flying blind, "
+		    "{} plan restarts from the real drone (farthest {:.2f} m from the plan)\n",
+		    m_blocked_count, m_emergency_count, path3d::format_distance(m_closest), m_oldest_map, m_blind_cycles, m_resync_count, m_worst_tracking);
+		std::fputs(line.c_str(), stdout);
+		std::fflush(stdout);
 	}
 
 private:
 	void take(const path3d::TrajectoryPlannerReport& r) {
+		using path3d::LogLevel;
+		using path3d::format_distance;
+		using path3d::format_seconds;
 		if (!m_start) m_start = r.stamp;
 		const double speed = r.velocity.norm();
 
 		if (r.route) {
 			const auto sent = m_request_stamps.find(r.route_request_id);
-			const std::string waited = sent == m_request_stamps.end() ? "" : ", " + seconds(r.stamp - sent->second) + " after the request";
-			std::printf("[%7.2f] answer #%llu: %s, %zu waypoints%s\n", time(r.stamp), static_cast<unsigned long long>(r.route_request_id),
-			            *r.route == path3d::PlanStatus::Ok ? "ok" : "FAILED", r.route_waypoints, waited.c_str());
+			const std::string waited = sent == m_request_stamps.end() ? "" : ", " + format_seconds(r.stamp - sent->second) + " after the request";
+			log(r.stamp, LogLevel::Info,
+			    std::format("answer #{}: {}, {} waypoints{}", r.route_request_id, *r.route == path3d::PlanStatus::Ok ? "ok" : "FAILED", r.route_waypoints, waited));
 		}
 		if (!m_last || m_last->state != r.state) {
-			std::printf("[%7.2f] state: %s -> %s\n", time(r.stamp), m_last ? path3d::to_string(m_last->state) : "start", path3d::to_string(r.state));
+			log(r.stamp, LogLevel::Info, std::format("state: {} -> {}", m_last ? path3d::to_string(m_last->state) : "start", path3d::to_string(r.state)));
 		}
 
 		const bool was_blocked = m_last && m_last->blocked;
 		if (r.blocked && !was_blocked) {
 			++m_blocked_count;
 			m_blocked_since = r.stamp;
-			std::printf("[%7.2f] BLOCKED: margin %s ahead, obstacle %s ahead, speed %.1f m/s needs %.1f m to brake, map age %.2f s, camera %.0f deg off the motion\n",
-			            time(r.stamp), distance(r.margin_distance).c_str(), distance(r.obstacle_distance).c_str(), speed, r.braking_distance, r.map_age, degrees(r.yaw_error));
+			log(r.stamp, LogLevel::Warning,
+			    std::format("BLOCKED: margin {} ahead, obstacle {} ahead, speed {:.1f} m/s needs {:.1f} m to brake, map age {:.2f} s, camera {:.0f} deg off the motion",
+			                format_distance(r.margin_distance), format_distance(r.obstacle_distance), speed, r.braking_distance, r.map_age, degrees(r.yaw_error)));
 		}
 		if (r.emergency && !(m_last && m_last->emergency)) {
 			++m_emergency_count;
-			std::printf("[%7.2f] EMERGENCY STOP: obstacle %s ahead, margin %s ahead, speed %.1f m/s needs %.1f m to brake\n", time(r.stamp),
-			            distance(r.obstacle_distance).c_str(), distance(r.margin_distance).c_str(), speed, r.braking_distance);
+			log(r.stamp, LogLevel::Error,
+			    std::format("EMERGENCY STOP: obstacle {} ahead, margin {} ahead, speed {:.1f} m/s needs {:.1f} m to brake", format_distance(r.obstacle_distance),
+			                format_distance(r.margin_distance), speed, r.braking_distance));
 		}
-		if (!r.blocked && was_blocked) std::printf("[%7.2f] path ahead free again after %s\n", time(r.stamp), seconds(r.stamp - m_blocked_since).c_str());
+		if (!r.blocked && was_blocked) log(r.stamp, LogLevel::Info, std::format("path ahead free again after {}", format_seconds(r.stamp - m_blocked_since)));
 
 		m_worst_tracking = std::max(m_worst_tracking, r.tracking_error);
 		if (r.resynced) {
 			++m_resync_count;
 			if (!(m_last && m_last->resynced)) {
-				std::printf("[%7.2f] RESYNC: the drone is %.2f m from the plan and flies %.1f m/s (planned %.1f m/s): planning from the drone\n",
-				            time(r.stamp), r.tracking_error, r.actual_velocity.norm(), m_last ? m_last->velocity.norm() : 0.0);
+				log(r.stamp, LogLevel::Warning,
+				    std::format("RESYNC: the drone is {:.2f} m from the plan and flies {:.1f} m/s (planned {:.1f} m/s): planning from the drone", r.tracking_error,
+				                r.actual_velocity.norm(), m_last ? m_last->velocity.norm() : 0.0));
 			}
 		}
 
@@ -141,43 +154,34 @@ private:
 		const bool close = r.clearance < m_limits.close;
 		if (close && !m_close) {
 			m_close_min = r.clearance;
-			std::printf("[%7.2f] CLOSE: %.2f m from an occupied voxel at %.1f m/s (%s)\n", time(r.stamp), r.clearance, speed, path3d::to_string(r.state));
+			log(r.stamp, LogLevel::Warning,
+			    std::format("CLOSE: {:.2f} m from an occupied voxel at {:.1f} m/s ({})", r.clearance, speed, path3d::to_string(r.state)));
 		}
 		if (close) m_close_min = std::min(m_close_min, r.clearance);
-		if (!close && m_close) std::printf("[%7.2f] away from the obstacle again; nearest was %.2f m\n", time(r.stamp), m_close_min);
+		if (!close && m_close) log(r.stamp, LogLevel::Info, std::format("away from the obstacle again; nearest was {:.2f} m", m_close_min));
 		m_close = close;
 
 		/// the map's stamp is its last change: while the drone hovers and sees nothing new it only ages
 		const bool moving = r.actual_velocity.norm() >= m_limits.moving_speed;
 		if (moving) m_oldest_map = std::max(m_oldest_map, r.map_age);
 		const bool old_map = moving && r.map_age > m_limits.old_map;
-		if (old_map && !m_old_map) std::printf("[%7.2f] OLD MAP: planning on a map %.2f s old\n", time(r.stamp), r.map_age);
+		if (old_map && !m_old_map) log(r.stamp, LogLevel::Warning, std::format("OLD MAP: planning on a map {:.2f} s old", r.map_age));
 		m_old_map = old_map;
 
 		const bool blind = speed >= m_limits.moving_speed && r.yaw_error > m_limits.blind_angle;
 		if (blind) ++m_blind_cycles;
 		if (blind && !m_blind) {
-			std::printf("[%7.2f] FLYING BLIND: moving %.0f deg off where the camera looks, at %.1f m/s\n", time(r.stamp), degrees(r.yaw_error), speed);
+			log(r.stamp, LogLevel::Warning,
+			    std::format("FLYING BLIND: moving {:.0f} deg off where the camera looks, at {:.1f} m/s", degrees(r.yaw_error), speed));
 		}
 		m_blind = blind;
 
 		m_last = r;
 	}
 
+	void log(path3d::TimeSec stamp, path3d::LogLevel level, std::string_view text) const { path3d::print_log(time(stamp), level, text); }
+
 	double time(path3d::TimeSec stamp) const { return stamp - m_start.value_or(stamp); }
-
-	static std::string distance(double meters) {
-		if (std::isinf(meters)) return "-";
-		char text[32];
-		std::snprintf(text, sizeof(text), "%.1f m", meters);
-		return text;
-	}
-
-	static std::string seconds(path3d::TimeSec value) {
-		char text[32];
-		std::snprintf(text, sizeof(text), "%.2f s", value);
-		return text;
-	}
 
 	std::shared_ptr<path3d::BoundedQueue<path3d::TrajectoryPlannerReport>> m_reports;
 	std::shared_ptr<path3d::BoundedQueue<path3d::ReplanRequest>> m_requests;
@@ -282,7 +286,8 @@ int main(int argc, char** argv) {
 
 	// The planning threads, and the paths for Foxglove.
 	Pipe<GlobalPath, ReplanRequest> pipe;
-	FlightLog log(reports, pipe.up(), FlightLog::Limits{.close = local_config.margin});
+	Logger logger;
+	FlightLog& log = logger.add<FlightLog>(reports, pipe.up(), FlightLog::Limits{.close = local_config.margin});
 	PlanVisualizerConfig plan_visualizer_config;
 	plan_visualizer_config.frame_id = config.sim_reader.world_frame;
 	PlanVisualizer plan_visualizer(pipe.down(), sensors.pose, trajectories, reports, plan_visualizer_config);
@@ -298,7 +303,7 @@ int main(int argc, char** argv) {
 	bool arrived = false;
 	std::string ended = "stopped (Ctrl-C)";
 	while (!g_interrupted) {
-		log.update();
+		logger.process();
 		if (!arrived && log.arrived()) {
 			arrived = true;
 			std::cout << "arrived: holding the drone at the goal; press Ctrl-C to stop\n";
@@ -321,7 +326,7 @@ int main(int argc, char** argv) {
 	}
 	local_thread.stop();
 	global_thread.stop();
-	log.update();
+	logger.process();
 	std::cout << ended << "\n";
 	log.summary();
 }
