@@ -53,10 +53,19 @@ target_link_libraries(line_planner_demo path3d)
 add_executable(local_planner_demo apps/local_planner_demo.cpp)
 target_link_libraries(local_planner_demo path3d)
 
+# Benchmark scenes: box worlds for comparing the global planners. Shared by the benchmark and the
+# end-to-end tests; not part of the path3d library and not installed as a header.
+add_library(path3d_benchmark_scenes INTERFACE)
+target_include_directories(path3d_benchmark_scenes INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/benchmark)
+target_link_libraries(path3d_benchmark_scenes INTERFACE path3d)
+
+add_executable(planner_benchmark benchmark/planner_benchmark.cpp)
+target_link_libraries(planner_benchmark path3d_benchmark_scenes)
+
 install(DIRECTORY include/ DESTINATION include)
 install(TARGETS path3d EXPORT export_path3d
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
-install(TARGETS path3d_main line_planner_demo local_planner_demo DESTINATION lib/${PROJECT_NAME})
+install(TARGETS path3d_main line_planner_demo local_planner_demo planner_benchmark DESTINATION lib/${PROJECT_NAME})
 
 
 if(BUILD_TESTING)
@@ -102,7 +111,7 @@ if(BUILD_TESTING)
   ament_add_gtest(search_planners_test test/search_planners_test.cpp)
   target_link_libraries(search_planners_test path3d)
   ament_add_gtest(trajectory_local_planner_test test/trajectory_local_planner_test.cpp)
-  target_link_libraries(trajectory_local_planner_test path3d)
+  target_link_libraries(trajectory_local_planner_test path3d path3d_benchmark_scenes)
 endif()
 
 ament_export_targets(export_path3d HAS_LIBRARY_TARGET)
