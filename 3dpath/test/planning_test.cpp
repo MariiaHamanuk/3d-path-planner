@@ -28,8 +28,8 @@ bool wait_for(const std::function<bool()>& done, std::chrono::milliseconds timeo
 	return true;
 }
 
-using Global = GlobalPlanner<FakeView, ReplanRequest, GlobalPath>;
-using Local = LocalPlanner<FakeView, GlobalPath, ReplanRequest>;
+using Global = GlobalPlanner<FakeView>;
+using Local = LocalPlanner<FakeView>;
 
 /**
  * @brief Makes a two-point plan from the request position, and records the start of each call.
@@ -81,7 +81,7 @@ private:
 class StubLocalPlanner : public Local {
 public:
 	StubLocalPlanner(MapClient<FakeView>& map, UavClient& uav) : Local(map, uav) {}
-	LocalStep<ReplanRequest> plan(const GlobalPath* new_route) override {
+	LocalStep plan(const GlobalPath* new_route) override {
 		if (new_route) ++m_path_count;
 		const auto position = m_uav.position();
 		if (m_path_count == 0 || m_requested || !position) return {};
@@ -105,7 +105,7 @@ private:
 class AlwaysRequestingPlanner : public Local {
 public:
 	AlwaysRequestingPlanner(MapClient<FakeView>& map, UavClient& uav) : Local(map, uav) {}
-	LocalStep<ReplanRequest> plan(const GlobalPath* new_route) override {
+	LocalStep plan(const GlobalPath* new_route) override {
 		if (new_route) {
 			std::lock_guard<std::mutex> lock(m_mutex);
 			m_seen.push_back(new_route->request_id);
@@ -166,7 +166,7 @@ TEST(GlobalPlanningThread, AnswersTheInitialRequestOnceWithItsId) {
 	Pipe<GlobalPath, ReplanRequest> pipe;
 	auto routes = pipe.down().subscribe_queue(8);
 	FailingGlobalPlanner planner(map_client, uav);
-	GlobalPlanningThread<FakeView, GlobalPath, ReplanRequest> thread(
+	GlobalPlanningThread<FakeView> thread(
 	    planner, pipe, request_at(Eigen::Vector3d(0, 0, 1), 3), global_config(20ms));
 	maps.publish(keyframe_update(1));
 	thread.start();
@@ -195,10 +195,10 @@ TEST(Planning, LocalRequestTriggersReplanFromItsPosition) {
 	UavClient uav(poses);
 	StubGlobalPlanner global(global_map, uav);
 	StubLocalPlanner local(local_map, uav);
-	GlobalPlanningThread<FakeView, GlobalPath, ReplanRequest> global_thread(
+	GlobalPlanningThread<FakeView> global_thread(
 	    global, pipe, request_at(Eigen::Vector3d(0, 0, 1)), global_config(20ms));
 	Topic<Trajectory> trajectories;
-	LocalPlanningThread<FakeView, GlobalPath, ReplanRequest> local_thread(local, pipe, trajectories,
+	LocalPlanningThread<FakeView> local_thread(local, pipe, trajectories,
 	                                                                      local_config(50.0));
 
 	maps.publish(keyframe_update(1));
@@ -234,7 +234,7 @@ TEST(LocalPlanningThread, SendsOneRequestAtATimeAndDropsStaleAnswers) {
 	UavClient uav(poses);
 	AlwaysRequestingPlanner local(map_client, uav);
 	Topic<Trajectory> trajectories;
-	LocalPlanningThread<FakeView, GlobalPath, ReplanRequest> thread(local, pipe, trajectories,
+	LocalPlanningThread<FakeView> thread(local, pipe, trajectories,
 	                                                                local_config(100.0));
 	maps.publish(keyframe_update(1));
 	poses.publish(pose_at(Eigen::Vector3d(0, 0, 1)));
@@ -271,7 +271,7 @@ TEST(LocalPlanningThread, UnansweredRequestTimesOutAndIsSentAgain) {
 	UavClient uav(poses);
 	AlwaysRequestingPlanner local(map_client, uav);
 	Topic<Trajectory> trajectories;
-	LocalPlanningThread<FakeView, GlobalPath, ReplanRequest> thread(local, pipe, trajectories,
+	LocalPlanningThread<FakeView> thread(local, pipe, trajectories,
 	                                                                local_config(100.0, 100ms));
 	maps.publish(keyframe_update(1));
 	poses.publish(pose_at(Eigen::Vector3d(0, 0, 1)));
@@ -296,7 +296,7 @@ TEST(LocalPlanningThread, PublishesThePlannersTrajectories) {
 	class StraightAheadPlanner : public Local {
 	public:
 		StraightAheadPlanner(MapClient<FakeView>& map, UavClient& uav) : Local(map, uav) {}
-		LocalStep<ReplanRequest> plan(const GlobalPath*) override {
+		LocalStep plan(const GlobalPath*) override {
 			Trajectory trajectory;
 			trajectory.stamp = static_cast<double>(++m_plan_count);
 			trajectory.points = {Setpoint{}, Setpoint{}};
@@ -314,7 +314,7 @@ TEST(LocalPlanningThread, PublishesThePlannersTrajectories) {
 	MapClient<FakeView> map_client(maps);
 	UavClient uav(poses);
 	StraightAheadPlanner local(map_client, uav);
-	LocalPlanningThread<FakeView, GlobalPath, ReplanRequest> thread(local, pipe, trajectories,
+	LocalPlanningThread<FakeView> thread(local, pipe, trajectories,
 	                                                                local_config(100.0));
 	maps.publish(keyframe_update(1));
 	poses.publish(pose_at(Eigen::Vector3d(0, 0, 1)));

@@ -53,17 +53,15 @@ inline const std::atomic<bool>& install_interrupt_handler() {
  * commander (which sends a last hold), vehicle, reader, logger, clients, mapping.
  *
  * @tparam M The map the mapper builds and the planners read.
- * @tparam P What the global planner answers with (a path) and the local planner follows.
- * @tparam R What the local planner asks the global planner with (a replan request).
  */
-template <ReplicatedMap M, PlanAnswer P = GlobalPath, PlanRequest R = ReplanRequest>
+template <ReplicatedMap M>
 class Pipeline {
 public:
 	using Map = M;
-	using GlobalPlannerT = GlobalPlanner<M, R, P>;
-	using LocalPlannerT = LocalPlanner<M, P, R>;
-	using GlobalThread = GlobalPlanningThread<M, P, R>;
-	using LocalThread = LocalPlanningThread<M, P, R>;
+	using GlobalPlannerT = GlobalPlanner<M>;
+	using LocalPlannerT = LocalPlanner<M>;
+	using GlobalThread = GlobalPlanningThread<M>;
+	using LocalThread = LocalPlanningThread<M>;
 
 	/// How to build each swappable component from what Pipeline owns. Every factory must be set.
 	struct Factories {
@@ -155,7 +153,7 @@ public:
 	SensorTopics& sensors() { return m_sensors; }
 	Topic<typename M::Update>& map_updates() { return m_map_updates; }
 	Topic<Trajectory>& trajectories() { return m_trajectories; }
-	Pipe<P, R>& routes() { return m_pipe; }
+	PlanPipe& routes() { return m_pipe; }
 	CommanderThread& commander() { return m_commander; }
 
 	GlobalThread& global_thread() { return *m_global_thread; }
@@ -167,7 +165,7 @@ private:
 	SensorTopics m_sensors;
 	Topic<typename M::Update> m_map_updates;
 	Topic<Trajectory> m_trajectories;
-	Pipe<P, R> m_pipe;
+	PlanPipe m_pipe;
 	Topic<VehicleState> m_vehicle_state;
 	std::shared_ptr<LatestSlot<VehicleState>> m_latest_state;
 	std::unique_ptr<Mapper<M>> m_mapper;

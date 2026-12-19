@@ -10,12 +10,9 @@
 using namespace path3d;
 using path3d::test::FakeView;
 using path3d::test::keyframe_update;
-using Planner = GlobalPlanner<FakeView, ReplanRequest, GlobalPath>;
+using Planner = GlobalPlanner<FakeView>;
 
 static_assert(std::is_abstract_v<Planner>);
-static_assert(PlanRequest<ReplanRequest>);
-static_assert(PlanAnswer<GlobalPath>);
-static_assert(!PlanAnswer<ReplanRequest>);
 
 namespace {
 

@@ -253,7 +253,7 @@ The thread counts integrated frames, dropped and unsynced images, and published 
 
 ### path3d::GlobalPlanner
 
-A `path3d::GlobalPlanner<M, R, P>` sets the general direction of flight: from where the drone is to wherever it should go, on the whole map. A global planner can be thought of as the manager of a task: going to a certain position behaves differently than exploring an enclosed area. It receives a request of type `R` (`path3d::ReplanRequest`) and returns a plan of type `P` (for example `path3d::GlobalPath`).
+A `path3d::GlobalPlanner<M>` sets the general direction of flight: from where the drone is to wherever it should go, on the whole map. A global planner can be thought of as the manager of a task: going to a certain position behaves differently than exploring an enclosed area. It receives a `path3d::ReplanRequest` and returns a `path3d::GlobalPath`.
 
 The search-based global planners (A*, Dijkstra, Lazy Theta*, RRT, RRT-Connect, RRT*), their settings and their comparison are described in @ref planning_algorithms.
 
@@ -277,8 +277,6 @@ The map type is a template parameter, so a planner states the weakest map concep
 - `path3d::GlobalPath` (global to local): the answer. It has the `request_id` of the request it answers, a `status` (`Ok` or `Failed`), the `waypoints` in the world frame (the first is the start and the last the goal), the `frame` and a `stamp`. The stamp is the time of the map or state the path was planned from.
 - The thread fills in `request_id`. The planner does not.
 
-Planner and thread are templated on the request and plan types and constrain them with the concepts `path3d::PlanRequest` (a stamp and a writable `id`) and `path3d::PlanAnswer` (a stamp and a writable `request_id`), so another pair of message types can be used.
-
 #### Execution: path3d::GlobalPlanningThread
 
 The thread is event-driven. It waits for a request on a queue (for up to `request_wait`, 50 ms), and then:
@@ -293,36 +291,16 @@ All times are simulation time, taken from message stamps. Never use the wall clo
 
 ### path3d::LocalPlanner
 
-A `path3d::LocalPlanner<M, P, R>` takes the path of the global planner and turns it into the near-future motion of the drone: a short trajectory, a few seconds ahead, that the commander flies. It runs continuously, so it is also the part that reacts: it sees new obstacles in the map, notices that the drone has drifted away from the path, and asks the global planner for a new route when the current one can no longer be followed.
+A `path3d::LocalPlanner<M>` turns the global path into a short trajectory (a few seconds ahead) for the commander. It runs every cycle, so it is the part that reacts: it brakes for new obstacles, follows the drone when it drifts, and asks for a new route when the current one is no good.
 
-#### API
+- `prepare()` updates the map copy; true once a map and a pose exist.
+- `plan(new_route)` is one cycle. `new_route` is the newest answer, or null. It returns a `path3d::LocalStep`:
+  - `trajectory`: `path3d::Setpoint`s in the world frame (position, optional velocity and acceleration, yaw). Return one every cycle: the commander holds position once the last one is older than `max_trajectory_age`.
+  - `request`: a `path3d::ReplanRequest` (no path, blocked, or deviated).
 
-- `prepare()` brings the map copy up to date, and returns true when a map and a pose both exist. The thread calls `plan()` only then.
-- `plan(new_route)` is one control cycle. It returns a `path3d::LocalStep` with two optional parts: a `trajectory` and a replan `request` (see Output).
+`path3d::LocalPlanningThread` runs it at `rate_hz` (20 Hz wall time): it takes the newest route (dropping answers to older requests), calls `prepare()` and `plan()`, publishes the trajectory, and sends the request if none is unanswered.
 
-#### Input
-
-- `new_route`: the newest plan that arrived since the last cycle (it answers the newest request), or null. The planner keeps its own copy of the current plan between cycles.
-- The same two clients as in the global planner: `path3d::MapClient<M>` (`m_map.map()`) and `path3d::UavClient` (`m_uav.pose()`). The map copy changes only inside `prepare()`, never during `plan()`. Since `prepare()` guarantees a pose, `plan()` can use it without checking.
-
-#### Output
-
-- `trajectory`: the drone's next states. If it is empty, the commander keeps flying the last trajectory. A `path3d::Trajectory` is a list of `path3d::Setpoint`s with increasing stamps, in the world frame (ENU, the frame of the map):
-  - `position`, and optionally `velocity` and `acceleration` as feed-forward terms (zero means just fly to or hold the position);
-  - `yaw`: the heading of the body x axis, counter-clockwise from world x.
-- `request`: a `path3d::ReplanRequest`, for when the current plan can no longer be followed (no path, blocked, or the drone has deviated).
-
-The commander samples the trajectory at its own rate, so the planner may be slower or irregular. It has to refresh the trajectory every cycle: when the trajectory is older than `max_trajectory_age` (0.5 s of sim time) or has run out, the commander holds the position.
-
-#### Execution: path3d::LocalPlanningThread
-
-The thread runs at a fixed rate (`rate_hz`, 20 Hz of wall time). Each cycle it:
-
-1. Takes the newest plan from the pipe, if there is one. A plan that answers an *older* request than the newest one sent is dropped as stale and counted.
-2. Calls `prepare()` and, if it returned true, `plan()` with the plan it got (or null).
-3. Publishes the trajectory, if there is one, on the trajectory topic.
-4. Sends the request, if there is one, up the pipe.
-
+The implementation used in flight is `path3d::TrajectoryLocalPlanner`.
 
 ### path3d::CommanderThread
 

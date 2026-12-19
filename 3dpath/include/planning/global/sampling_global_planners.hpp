@@ -29,10 +29,10 @@ namespace path3d {
  */
 template <class M>
     requires ReplicatedMap<M> && OccupancyMap<M>
-class SamplingGlobalPlanner : public GlobalPlanner<M, ReplanRequest, GlobalPath> {
+class SamplingGlobalPlanner : public GlobalPlanner<M> {
 public:
 	SamplingGlobalPlanner(MapClient<M>& map, UavClient& uav, Eigen::Vector3d goal, SearchPlannerConfig config = {})
-	    : GlobalPlanner<M, ReplanRequest, GlobalPath>(map, uav), m_goal(std::move(goal)), m_config(config) {}
+	    : GlobalPlanner<M>(map, uav), m_goal(std::move(goal)), m_config(config) {}
 
 	GlobalPath plan(const ReplanRequest& request) final {
 		const M& map = this->m_map.map();
