@@ -365,7 +365,34 @@ while ((*uav.position() - goal).norm() > 0.5) {
 }
 @endcode
 
-When the program ends, the drone stays where it is. You can read the whole program in `3dpath/apps/line_planner_demo.cpp`.
+When the program ends, the drone stays where it is.
+
+## Shortcut: let Pipeline wire it {#tutorial_pipeline}
+
+Steps 2 and 5 wire everything by hand, so you can see how the parts fit. `path3d::Pipeline` does the same wiring, in the same order, from one factory for each part you can change. The finished demo `3dpath/apps/line_planner_demo.cpp` uses it:
+
+@code{.cpp}
+#include "io/mavsdk_vehicle.hpp"
+#include "io/sim_reader.hpp"
+#include "pipeline/factories.hpp"
+#include "pipeline/pipeline.hpp"
+#include "planning/my_planners.hpp"
+
+Pipeline<LogOddsGridMap> pipeline({.mapper = init::log_odds_mapper({}),
+                                   .reader = init::sim_reader({}),
+                                   .vehicle = init::mavsdk_vehicle({}),
+                                   .global_planner = init::global_planner<LineGlobalPlanner>(),
+                                   .local_planner = init::local_planner<LineLocalPlanner>(2.0)});  // the speed, m/s
+
+pipeline.wait_until_ready();
+const Eigen::Vector3d start = *pipeline.uav().position();
+pipeline.fly_to(start + Eigen::Vector3d(10, 0, 0));
+@endcode
+
+- The arguments of `init::global_planner<P>()` and `init::local_planner<P>()` go to the planner's constructor, after `map` and `uav` (and after the `goal` for the global planner).
+- `fly_to()` creates the planners with the goal and starts their threads.
+- A planner with another constructor gets its own lambda instead of an `init::` factory.
+- To change the settings of the threads, pass a `PipelineConfig` as the second argument.
 
 ## Step 6: do not fly into things {#tutorial_step6}
 
