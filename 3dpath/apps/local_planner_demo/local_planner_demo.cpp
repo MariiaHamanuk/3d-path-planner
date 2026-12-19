@@ -5,7 +5,7 @@
  * Usage: ros2 run path3d local_planner_demo <x> <y> <z> [world] [planner]
  *   x y z    the goal in the world frame (ENU: x east, y north, z up), m
  *   world    default | city (must be the world the simulation runs)
- *   planner  astar (default) | theta | dijkstra | rrt | rrt_star | rrt_connect
+ *   planner  astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
  *
  * Before you run it: arm the drone, take off and put it in GUIDED mode (for example with
  * QGroundControl's Takeoff, or in MAVProxy: `mode guided`, `arm throttle`, `takeoff 5`). At the goal
@@ -26,6 +26,7 @@
 #include "io/sim_reader.hpp"
 #include "pipeline/factories.hpp"
 #include "pipeline/pipeline.hpp"
+#include "planning/global/d_star_lite_global_planner.hpp"
 #include "planning/global/grid_global_planners.hpp"
 #include "planning/global/sampling_global_planners.hpp"
 #include "visualization/log_odds_map_visualizer.hpp"
@@ -42,7 +43,7 @@ namespace {
 
 using GlobalPlannerFactory = decltype(path3d::Pipeline<path3d::LogOddsGridMap>::Factories::global_planner);
 
-constexpr const char* kPlanners = "astar | theta | dijkstra | rrt | rrt_star | rrt_connect";
+constexpr const char* kPlanners = "astar | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect";
 
 /// The factory of the global planner called `name` (one of kPlanners); empty for another name.
 GlobalPlannerFactory global_planner(const std::string& name, const path3d::SearchPlannerConfig& config) {
@@ -50,6 +51,7 @@ GlobalPlannerFactory global_planner(const std::string& name, const path3d::Searc
 	if (name == "astar") return init::global_planner<AStarGlobalPlanner<LogOddsGridMap>>(config);
 	if (name == "theta") return init::global_planner<LazyThetaStarGlobalPlanner<LogOddsGridMap>>(config);
 	if (name == "dijkstra") return init::global_planner<AStarGlobalPlanner<LogOddsGridMap, ZeroHeuristic>>(config);
+	if (name == "dstar") return init::global_planner<DStarLiteGlobalPlanner<LogOddsGridMap>>(config);
 	if (name == "rrt") return init::global_planner<RrtGlobalPlanner<LogOddsGridMap>>(config);
 	if (name == "rrt_star") return init::global_planner<RrtStarGlobalPlanner<LogOddsGridMap>>(config);
 	if (name == "rrt_connect") return init::global_planner<RrtConnectGlobalPlanner<LogOddsGridMap>>(config);
