@@ -4,3 +4,4 @@ install/
 docs/api/
 .vscode/
 benchmark.csv
+report/

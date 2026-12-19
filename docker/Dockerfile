@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # numpy<2 keeps the apt numpy (pip can't uninstall it) and stays ABI-compatible with ROS
-RUN pip3 install --no-cache-dir --break-system-packages --default-timeout=300 --retries 10 \
+RUN pip3 install --no-cache-dir --break-system-packages \
         "numpy<2" empy==3.3.4 pexpect future pymavlink MAVProxy
 
 RUN git clone --depth 1 --branch Copter-4.5.7 --recurse-submodules --shallow-submodules -j8 \
