@@ -13,7 +13,7 @@ namespace path3d {
 
 /**
  * @brief Builds an EsdfGridMap: a LogOddsMapper does the occupancy, an IncrementalEsdf keeps the
- * distances. The distances are brought up to date in make_update(), for all the occupancy changes
+ * distances to obstacles and to unknown space. The distances are brought up to date in make_update(), for all the occupancy changes
  * since the previous call, so the work is done once per published update and not per frame.
  * Not thread-safe: call from one thread.
  */

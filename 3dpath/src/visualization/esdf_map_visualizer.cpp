@@ -57,8 +57,9 @@ void EsdfMapVisualizer::publish(const EsdfGridMap& map) {
 
 	std::vector<CloudPoint> band;
 	band.reserve(map.distances().size());
-	for (const auto& [key, distance] : map.distances()) {
-		band.push_back({map.center_of(LogOddsGridMap::index_of_key(key)), distance});
+	for (const auto& [key, distances] : map.distances()) {
+		if (distances.distance >= static_cast<float>(map.max_distance())) continue;  // only close to unknown space
+		band.push_back({map.center_of(LogOddsGridMap::index_of_key(key)), distances.distance});
 	}
 	m_distance_pub->publish(make_cloud(band, header));
 }

@@ -72,11 +72,15 @@ struct LogOddsMapperConfig {
 };
 
 /**
- * @brief Log-odds grid with a signed distance field (EsdfMapper, esdf_mapper.hpp).
+ * @brief Log-odds grid with distance fields to obstacles and to unknown space (EsdfMapper,
+ * esdf_mapper.hpp).
  */
 struct EsdfMapperConfig {
 	LogOddsMapperConfig log_odds;  ///< the occupancy part; its resolution is the distance field's too
-	double max_distance = 2.0;     ///< distances are kept up to this, m; farther voxels answer max_distance
+	/// Distances are kept up to this, m; farther voxels answer max_distance. A planner check with a
+	/// margin of at least this is scanned instead of answered from the distances, so keep it above
+	/// the largest margin the planners use.
+	double max_distance = 2.0;
 };
 
 /**

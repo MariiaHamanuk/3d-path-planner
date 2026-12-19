@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
 		map_client.sync();
 		const EsdfGridMap& map = map_client.map();
 		std::cout << "map v" << map.version << ": " << map.occupancy_grid().occupied_count() << " occupied, "
-		          << map.distances().size() << " in the distance band | frames " << mapping.integrated_count()
+		          << map.distances().size() << " voxels with distances | frames " << mapping.integrated_count()
 		          << " (dropped " << mapping.dropped_count() << ", unsynced " << mapping.unsynced_count() << ")\n";
 	}
 }
