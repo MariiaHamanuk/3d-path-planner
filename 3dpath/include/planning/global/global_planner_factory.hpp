@@ -31,7 +31,7 @@ inline std::string global_planner_names() {
  */
 template <class M>
     requires ReplicatedMap<M> && GridMap<M>
-std::unique_ptr<GlobalPlanner<M, ReplanRequest, GlobalPath>> make_global_planner(std::string_view name, MapClient<M>& map, UavClient& uav,
+std::unique_ptr<GlobalPlanner<M>> make_global_planner(std::string_view name, MapClient<M>& map, UavClient& uav,
                                                                                  const Eigen::Vector3d& goal, const SearchPlannerConfig& config = {}) {
 	if (name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, config);
 	if (name == "theta" || name == "lazy_theta_star") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, config);

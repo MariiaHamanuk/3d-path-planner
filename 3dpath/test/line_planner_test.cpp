@@ -63,8 +63,8 @@ struct Fixture {
 	LineGlobalPlanner global;
 	LineLocalPlanner local;
 	std::shared_ptr<LatestSlot<Trajectory>> trajectories_latest;
-	GlobalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> global_thread;
-	LocalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> local_thread;
+	GlobalPlanningThread<LogOddsGridMap> global_thread;
+	LocalPlanningThread<LogOddsGridMap> local_thread;
 };
 
 }

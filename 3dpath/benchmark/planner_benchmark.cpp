@@ -59,7 +59,7 @@ namespace {
 
 using namespace path3d;
 using Map = LogOddsGridMap;
-using PlannerPtr = std::unique_ptr<GlobalPlanner<Map, ReplanRequest, GlobalPath>>;
+using PlannerPtr = std::unique_ptr<GlobalPlanner<Map>>;
 
 /// Plans of a deterministic planner; the time is their median.
 constexpr int kTimingRuns = 3;

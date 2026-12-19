@@ -106,8 +106,8 @@ int main(int argc, char** argv) {
 	LineGlobalPlanner global_planner(global_map, global_uav, goal);
 	LineLocalPlanner local_planner(local_map, local_uav, speed);
 	Pipe<GlobalPath, ReplanRequest> pipe;
-	GlobalPlanningThread<Map, GlobalPath, ReplanRequest> global_thread(global_planner, pipe, std::nullopt, config.global_planning);
-	LocalPlanningThread<Map, GlobalPath, ReplanRequest> local_thread(local_planner, pipe, trajectories, config.local_planning);
+	GlobalPlanningThread<Map> global_thread(global_planner, pipe, std::nullopt, config.global_planning);
+	LocalPlanningThread<Map> local_thread(local_planner, pipe, trajectories, config.local_planning);
 	global_thread.start();
 	local_thread.start();
 

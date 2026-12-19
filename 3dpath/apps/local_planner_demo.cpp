@@ -286,8 +286,8 @@ int main(int argc, char** argv) {
 	PlanVisualizerConfig plan_visualizer_config;
 	plan_visualizer_config.frame_id = config.sim_reader.world_frame;
 	PlanVisualizer plan_visualizer(pipe.down(), sensors.pose, trajectories, reports, plan_visualizer_config);
-	GlobalPlanningThread<Map, GlobalPath, ReplanRequest> global_thread(*global_planner, pipe, std::nullopt, config.global_planning);
-	LocalPlanningThread<Map, GlobalPath, ReplanRequest> local_thread(local_planner, pipe, trajectories, config.local_planning);
+	GlobalPlanningThread<Map> global_thread(*global_planner, pipe, std::nullopt, config.global_planning);
+	LocalPlanningThread<Map> local_thread(local_planner, pipe, trajectories, config.local_planning);
 	global_thread.start();
 	local_thread.start();
 

@@ -1,11 +1,8 @@
 #pragma once
-
 #include "mapping/log_odds_grid_map.hpp"
 #include "pipeline/clients.hpp"
 #include "planning/core/local_planner.hpp"
-
 #include <Eigen/Core>
-
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -22,7 +19,7 @@ namespace path3d {
  *
  * Tutorial: docs/tutorial_line_planner.md.
  */
-class LineLocalPlanner : public LocalPlanner<LogOddsGridMap, GlobalPath, ReplanRequest> {
+class LineLocalPlanner : public LocalPlanner<LogOddsGridMap> {
 public:
 	/**
 	 * @param map The planner's copy of the map.
@@ -35,27 +32,30 @@ public:
 	                 double horizon = 2.0, double step = 0.1)
 	    : LocalPlanner(map, uav), m_speed(speed), m_horizon(horizon), m_step(step) {}
 
-	LocalStep<ReplanRequest> plan(const GlobalPath* new_route) override {
+	LocalStep plan(const GlobalPath* new_route) override {
 		const StampedPose pose = *m_uav.pose();
 
-		if (new_route && new_route->status == PlanStatus::Ok && new_route->waypoints.size() >= 2) {
+		const auto has_length = [](const GlobalPath& r) { return (r.waypoints.back() - r.waypoints.front()).norm() > 1e-6; };
+		if (new_route && new_route->status == PlanStatus::Ok && new_route->waypoints.size() >= 2 && has_length(*new_route)) {
 			m_start = new_route->waypoints.front();
 			m_goal = new_route->waypoints.back();
 			m_has_route = true;
 		}
-		if (!m_has_route) return {make_request(pose, ReplanReason::NoPath), std::nullopt};
+		if (!m_has_route) return {request(pose, ReplanReason::NoPath), std::nullopt};
 
 		const Eigen::Vector3d line = m_goal - m_start;
 		const double length = line.norm();
-		const Eigen::Vector3d direction = length > 1e-6 ? Eigen::Vector3d(line / length) : Eigen::Vector3d::Zero();
-		const double yaw = length > 1e-6 ? std::atan2(direction.y(), direction.x()) : yaw_of(pose.pose.orientation);
+		const Eigen::Vector3d direction = line / length;
+		const double yaw = std::atan2(direction.y(), direction.x());
 
-		/// How far along the line the drone is (clamped to the line).
+		// how far along the line the drone is
 		const double progress = std::clamp((pose.pose.position - m_start).dot(direction), 0.0, length);
 
 		Trajectory trajectory;
 		trajectory.stamp = pose.stamp;
-		for (double t = 0.0; t <= m_horizon + 1e-9; t += m_step) {
+		const long steps = std::llround(m_horizon / m_step);
+		for (long k = 0; k <= steps; ++k) {
+			const double t = static_cast<double>(k) * m_step;
 			const double travelled = std::min(progress + m_speed * t, length);
 			Setpoint point;
 			point.stamp = pose.stamp + t;
@@ -63,7 +63,7 @@ public:
 			if (travelled < length) point.velocity = direction * m_speed;
 			point.yaw = yaw;
 			if (m_map.map().occupancy(point.position) == Occupancy::Occupied) {
-				return {make_request(pose, ReplanReason::Blocked), std::nullopt};
+				return {request(pose, ReplanReason::Blocked), std::nullopt};
 			}
 			trajectory.points.push_back(point);
 		}
@@ -71,12 +71,8 @@ public:
 	}
 
 private:
-	static ReplanRequest make_request(const StampedPose& pose, ReplanReason reason) {
-		ReplanRequest request;
-		request.stamp = pose.stamp;
-		request.reason = reason;
-		request.position = pose.pose.position;
-		return request;
+	static ReplanRequest request(const StampedPose& pose, ReplanReason reason) {
+		return {.stamp = pose.stamp, .reason = reason, .position = pose.pose.position};
 	}
 
 	double m_speed;

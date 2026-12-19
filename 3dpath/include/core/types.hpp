@@ -156,6 +156,18 @@ enum class ReplanReason { NoPath,
                           Blocked,
                           Deviated };
 
+inline const char* to_string(ReplanReason reason) {
+	switch (reason) {
+		case ReplanReason::NoPath:
+			return "no_path";
+		case ReplanReason::Blocked:
+			return "blocked";
+		case ReplanReason::Deviated:
+			return "deviated";
+	}
+	return "unknown";
+}
+
 /**
  * @brief Local -> global: "plan again from `position`". `id` increases with every request and is
  * echoed in the answer; the LocalPlanningThread assigns it.
