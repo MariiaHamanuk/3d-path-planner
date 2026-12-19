@@ -167,4 +167,4 @@ private:
 	std::vector<double> m_s;
 };
 
-}  // namespace path3d
+}

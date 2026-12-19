@@ -103,9 +103,10 @@ public:
 	      m_reports(reports),
 	      m_velocity(config.velocity_window) {
 		if (config.margin >= config.global_margin || config.margin > config.caution_margin ||
-		    config.emergency_deceleration < config.max_acceleration || config.step <= 0.0 || config.horizon < config.step) {
+		    config.emergency_deceleration < config.max_acceleration || config.step <= 0.0 || config.horizon < config.step ||
+		    config.velocity_window <= 0.0) {
 			throw std::invalid_argument("TrajectoryLocalPlannerConfig: need margin < global_margin, margin <= caution_margin, "
-			                            "emergency_deceleration >= max_acceleration, 0 < step <= horizon");
+			                            "emergency_deceleration >= max_acceleration, 0 < step <= horizon, velocity_window > 0");
 		}
 		m_point_count = static_cast<std::size_t>(std::llround(config.horizon / config.step)) + 1;
 		const int reach = static_cast<int>(std::floor(m_config.escape_radius / m_config.escape_step));
@@ -167,7 +168,7 @@ private:
 		std::vector<double> cap;
 	};
 
-	/// Drops what belonged to the old state. The hover point stays until the drone moves.
+	/// Drops the escape target; the hover point is kept.
 	void enter(TrajectoryPlannerState state) {
 		m_state = state;
 		m_escape_target.reset();
@@ -396,7 +397,7 @@ private:
 		return std::nullopt;
 	}
 
-	/// The thread drops repeated requests.
+	/// Asks every cycle; the thread drops repeats.
 	LocalStep ask_for_route(const StampedPose& pose) {
 		if (!can_request_from(pose.pose.position)) {
 			enter(TrajectoryPlannerState::Escaping);

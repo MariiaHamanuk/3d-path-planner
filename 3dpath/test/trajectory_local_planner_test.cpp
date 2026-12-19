@@ -888,3 +888,10 @@ TEST(VelocityEstimator, IgnoresStalePositionsAndOldHistory) {
 	ASSERT_TRUE(estimator.velocity());
 	EXPECT_NEAR(estimator.speed(), 1.0, 1e-9);
 }
+
+TEST(VelocityEstimator, WorksWithAWindowLongerThanASecond) {
+	VelocityEstimator estimator(2.0);
+	for (int i = 0; i <= 40; ++i) estimator.add(0.05 * i, {0.05 * i, 0, 0});
+	ASSERT_TRUE(estimator.velocity());
+	EXPECT_NEAR(estimator.speed(), 1.0, 1e-9);
+}

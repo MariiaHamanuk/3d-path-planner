@@ -1,11 +1,15 @@
 #pragma once
+
 #include "mapping/log_odds_grid_map.hpp"
 #include "pipeline/clients.hpp"
 #include "planning/core/local_planner.hpp"
+
 #include <Eigen/Core>
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 namespace path3d {
 
@@ -53,8 +57,8 @@ public:
 
 		Trajectory trajectory;
 		trajectory.stamp = pose.stamp;
-		const long steps = std::llround(m_horizon / m_step);
-		for (long k = 0; k <= steps; ++k) {
+		const auto steps = std::llround(m_horizon / m_step);
+		for (long long k = 0; k <= steps; ++k) {
 			const double t = static_cast<double>(k) * m_step;
 			const double travelled = std::min(progress + m_speed * t, length);
 			Setpoint point;

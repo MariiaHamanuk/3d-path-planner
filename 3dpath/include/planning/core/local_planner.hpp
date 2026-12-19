@@ -7,9 +7,7 @@
 
 namespace path3d {
 
-/**
- * @brief Output of one local planning cycle.
- */
+/// Output of one local planning cycle.
 struct LocalStep {
 	std::optional<ReplanRequest> request;  ///< replan request for the global planner, if needed
 	std::optional<Trajectory> trajectory;  ///< new trajectory for the drone; empty keeps the last one

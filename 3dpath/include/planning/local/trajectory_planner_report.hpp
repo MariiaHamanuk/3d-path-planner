@@ -51,7 +51,7 @@ struct TrajectoryPlannerReport {
 	double tracking_error = 0.0;  ///< drone to its planned point
 	bool resynced = false;        ///< the plan restarted from the real drone
 	TimeSec map_age = 0.0;        ///< pose stamp - map stamp
-	double clearance = kNone;     ///< to the surface of the nearest occupied voxel, up to 3 m; kNone beyond
+	double clearance = kNone;     ///< to the surface of the nearest occupied voxel, within the planner's kClearanceRadius; kNone beyond
 
 	std::optional<PlanStatus> route;     ///< a global answer arrived in this cycle
 	std::uint64_t route_request_id = 0;  ///< the request it answers
