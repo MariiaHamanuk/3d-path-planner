@@ -1,5 +1,6 @@
 #include "pipeline/pipeline.hpp"
 #include "fake_vehicle.hpp"
+#include "mapping/esdf_mapper.hpp"
 #include "mapping/log_odds_mapper.hpp"
 #include "planning/global/grid_global_planners.hpp"
 #include "planning/global/line_global_planner.hpp"
@@ -118,4 +119,32 @@ TEST(Pipeline, BuildsWithASamplingPlanner) {
 	pipeline.fly_to(Eigen::Vector3d(5.0, 0.0, 2.0));
 	pipeline.stop();
 	EXPECT_FALSE(pipeline.global_thread().failed());
+}
+
+TEST(Pipeline, BuildsOnTheDistanceField) {
+	FakeVehicle* vehicle = nullptr;
+	Pipeline<EsdfGridMap> pipeline({
+	    .mapper = [] { return std::make_unique<EsdfMapper>(); },
+	    .reader = [](SensorTopics& out) { return std::make_unique<FakeReader>(out); },
+	    .vehicle =
+	        [&vehicle](Topic<StampedPose>&, Topic<VehicleState>& state_out) {
+		        auto fake = std::make_unique<FakeVehicle>(state_out);
+		        vehicle = fake.get();
+		        return fake;
+	        },
+	    .global_planner =
+	        [](MapClient<EsdfGridMap>& map, UavClient& uav, const Eigen::Vector3d& goal) {
+		        return std::make_unique<AStarGlobalPlanner<EsdfGridMap>>(map, uav, goal, search_config());
+	        },
+	    .local_planner =
+	        [](MapClient<EsdfGridMap>& map, UavClient& uav) {
+		        TrajectoryLocalPlannerConfig config;
+		        config.global_margin = 1.0;
+		        return std::make_unique<TrajectoryLocalPlanner<EsdfGridMap>>(map, uav, config);
+	        },
+	});
+	pipeline.fly_to(Eigen::Vector3d(5.0, 0.0, 2.0));
+	pipeline.stop();
+	EXPECT_FALSE(pipeline.global_thread().failed());
+	EXPECT_FALSE(pipeline.local_thread().failed());
 }

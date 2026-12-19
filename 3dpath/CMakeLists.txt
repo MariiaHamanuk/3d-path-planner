@@ -29,7 +29,8 @@ find_package(MAVSDK REQUIRED)
 # sim_reader.hpp is the ROS-facing I/O layer and exposes ROS types; everything else in the public
 # headers uses only Eigen + OpenCV + std types (consumers use SimReader through Reader).
 add_library(path3d src/core/threading.cpp src/io/sim_reader.cpp src/io/mavsdk_vehicle.cpp
-  src/mapping/log_odds_mapper.cpp src/visualization/log_odds_map_visualizer.cpp
+  src/mapping/log_odds_mapper.cpp src/mapping/incremental_esdf.cpp src/mapping/esdf_mapper.cpp
+  src/visualization/log_odds_map_visualizer.cpp src/visualization/esdf_map_visualizer.cpp
   src/visualization/plan_visualizer.cpp)
 target_include_directories(path3d
   PUBLIC
@@ -50,13 +51,15 @@ add_executable(path3d_main apps/main.cpp)
 target_link_libraries(path3d_main path3d)
 add_executable(line_planner_demo apps/line_planner_demo.cpp)
 target_link_libraries(line_planner_demo path3d)
+add_executable(esdf_mapping_demo apps/esdf_mapping_demo.cpp)
+target_link_libraries(esdf_mapping_demo path3d)
 add_executable(local_planner_demo apps/local_planner_demo/local_planner_demo.cpp)
 target_link_libraries(local_planner_demo path3d)
 
 install(DIRECTORY include/ DESTINATION include)
 install(TARGETS path3d EXPORT export_path3d
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
-install(TARGETS path3d_main line_planner_demo local_planner_demo DESTINATION lib/${PROJECT_NAME})
+install(TARGETS path3d_main line_planner_demo esdf_mapping_demo local_planner_demo DESTINATION lib/${PROJECT_NAME})
 
 
 if(BUILD_TESTING)
@@ -75,6 +78,8 @@ if(BUILD_TESTING)
   target_link_libraries(mapper_test path3d)
   ament_add_gtest(log_odds_map_test test/log_odds_map_test.cpp)
   target_link_libraries(log_odds_map_test path3d)
+  ament_add_gtest(esdf_test test/esdf_test.cpp)
+  target_link_libraries(esdf_test path3d)
   ament_add_gtest(log_odds_map_visualizer_test test/log_odds_map_visualizer_test.cpp)
   target_link_libraries(log_odds_map_visualizer_test path3d)
   ament_add_gtest(line_planner_test test/line_planner_test.cpp)

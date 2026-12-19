@@ -4,6 +4,7 @@
 /// with an unusual constructor gets its own lambda in the app instead. The reader and vehicle
 /// factories live with their classes (io/sim_reader.hpp, io/mavsdk_vehicle.hpp).
 
+#include "mapping/esdf_mapper.hpp"
 #include "mapping/log_odds_mapper.hpp"
 #include "pipeline/pipeline.hpp"
 #include "planning/local/trajectory_local_planner.hpp"
@@ -17,6 +18,10 @@ namespace path3d::init {
 
 inline auto log_odds_mapper(LogOddsMapperConfig config) {
 	return [config]() -> std::unique_ptr<Mapper<LogOddsGridMap>> { return std::make_unique<LogOddsMapper>(config); };
+}
+
+inline auto esdf_mapper(EsdfMapperConfig config) {
+	return [config]() -> std::unique_ptr<Mapper<EsdfGridMap>> { return std::make_unique<EsdfMapper>(config); };
 }
 
 /// Global planner P, built as P(map, uav, goal, args...).

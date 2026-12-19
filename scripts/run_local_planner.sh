@@ -5,12 +5,13 @@
 # off (QGroundControl's Takeoff, or in the `ardupilot` window: `mode guided`, `arm throttle`,
 # `takeoff 5`), then run this in the `planner` tmux window.
 #
-# Usage: run_local_planner.sh [-n|--no-build] [-c|--config <path>] [<x> <y> <z> [world] [planner]]
+# Usage: run_local_planner.sh [-n|--no-build] [-c|--config <path>] [<x> <y> <z> [world] [planner] [map]]
 #   Without arguments everything comes from the config (default scripts/config.cfg):
 #     DST="x y z"   goal in the world frame (ENU: x east, y north, z up), m
 #     WORLD         default | city; the WORLD env var that start.sh exports wins, then `default`.
 #                   It must be the world the simulation runs.
 #     ALGO          global planner: astar (default) | theta | dijkstra | rrt | rrt_star | rrt_connect
+#     MAP           log_odds (default) | esdf (the log-odds grid with a signed distance field)
 #   Arguments override the config.
 #   -n skips the build (it still builds when nothing was built yet).
 
@@ -42,6 +43,7 @@ if [[ -z "$X" || -z "$Y" || -z "$Z" ]]; then
 fi
 WORLD_NAME="${ARGS[3]:-$(basename "${ENV_WORLD:-${WORLD:-default}}" .world)}"
 ALGO="${ARGS[4]:-${ALGO:-astar}}"
+MAP="${ARGS[5]:-${MAP:-log_odds}}"
 
 source /opt/ros/jazzy/setup.bash
 
@@ -50,4 +52,4 @@ if [[ $BUILD -eq 1 || ! -f install/setup.bash ]]; then
 fi
 source install/setup.bash
 
-exec ros2 run path3d local_planner_demo "$X" "$Y" "$Z" "$WORLD_NAME" "$ALGO"
+exec ros2 run path3d local_planner_demo "$X" "$Y" "$Z" "$WORLD_NAME" "$ALGO" "$MAP"

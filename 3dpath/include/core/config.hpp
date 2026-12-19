@@ -72,6 +72,14 @@ struct LogOddsMapperConfig {
 };
 
 /**
+ * @brief Log-odds grid with a signed distance field (EsdfMapper, esdf_mapper.hpp).
+ */
+struct EsdfMapperConfig {
+	LogOddsMapperConfig log_odds;  ///< the occupancy part; its resolution is the distance field's too
+	double max_distance = 2.0;     ///< distances are kept up to this, m; farther voxels answer max_distance
+};
+
+/**
  * @brief Map visualization for Foxglove (LogOddsMapVisualizer, log_odds_map_visualizer.hpp).
  */
 struct LogOddsMapVisualizerConfig {
@@ -82,6 +90,17 @@ struct LogOddsMapVisualizerConfig {
 	std::string voxels_topic = "/map/occupied_voxels";
 	std::string free_cloud_topic = "/map/free_cloud";
 	bool publish_free = false;  ///< also publish the free voxels (many more than the occupied ones)
+};
+
+/**
+ * @brief Distance field visualization for Foxglove (EsdfMapVisualizer, esdf_map_visualizer.hpp).
+ */
+struct EsdfMapVisualizerConfig {
+	std::string node_name = "esdf_visualizer";
+	std::string frame_id = "default";  ///< frame of the published map = Gazebo world name
+	double rate_hz = 2.0;              ///< the map is published at most this often, and only when it changed
+	std::string voxels_topic = "/esdf/occupied_voxels";          ///< Marker CUBE_LIST of the occupied voxels
+	std::string distance_cloud_topic = "/esdf/distance_cloud";  ///< PointCloud2 of the band, intensity = signed distance
 };
 
 /**
