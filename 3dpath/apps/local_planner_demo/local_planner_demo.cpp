@@ -28,15 +28,11 @@
 #include "io/sim_reader.hpp"
 #include "pipeline/factories.hpp"
 #include "pipeline/pipeline.hpp"
-#include "planning/global/d_star_lite_global_planner.hpp"
-#include "planning/global/grid_global_planners.hpp"
-#include "planning/global/sampling_global_planners.hpp"
 #include "visualization/esdf_map_visualizer.hpp"
 #include "visualization/log_odds_map_visualizer.hpp"
 #include "visualization/plan_visualizer.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <concepts>
 #include <iostream>
@@ -51,21 +47,6 @@ namespace {
 
 using namespace path3d;
 
-constexpr std::array<std::string_view, 7> kPlanners = {"astar", "theta", "dijkstra", "dstar", "rrt", "rrt_star", "rrt_connect"};
-
-/// A global planner factory for every map: the planner class is picked by `name` (one of kPlanners),
-/// the map type by the Pipeline it goes to.
-auto named_global_planner(std::string name, SearchPlannerConfig config) {
-	return [name = std::move(name), config]<class M>(MapClient<M>& map, UavClient& uav, const Eigen::Vector3d& goal) -> std::unique_ptr<GlobalPlanner<M>> {
-		if (name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, config);
-		if (name == "theta") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, config);
-		if (name == "dijkstra") return std::make_unique<AStarGlobalPlanner<M, ZeroHeuristic>>(map, uav, goal, config);
-		if (name == "dstar") return std::make_unique<DStarLiteGlobalPlanner<M>>(map, uav, goal, config);
-		if (name == "rrt") return std::make_unique<RrtGlobalPlanner<M>>(map, uav, goal, config);
-		if (name == "rrt_star") return std::make_unique<RrtStarGlobalPlanner<M>>(map, uav, goal, config);
-		return std::make_unique<RrtConnectGlobalPlanner<M>>(map, uav, goal, config);
-	};
-}
 
 /// What the demo keeps while it flies: its visualizers, its log and when to print the next status.
 struct DemoState {
@@ -87,7 +68,7 @@ int main(int argc, char** argv) {
 	const std::string world = argc > 4 ? argv[4] : "default";
 	const std::string planner_name = argc > 5 ? argv[5] : "astar";
 	const std::string map_name = argc > 6 ? argv[6] : "log_odds";
-	if (std::ranges::find(kPlanners, planner_name) == kPlanners.end()) {
+	if (std::ranges::find(init::kGlobalPlannerNames, planner_name) == init::kGlobalPlannerNames.end()) {
 		std::cerr << "unknown planner '" << planner_name << "'\n";
 		return 2;
 	}
@@ -99,7 +80,7 @@ int main(int argc, char** argv) {
 	local_config.margin = 0.5;
 	local_config.global_margin = global_config.margin;
 
-	const auto global_planner = named_global_planner(planner_name, global_config);
+	const auto global_planner = init::named_global_planner(planner_name, global_config);
 	Topic<TrajectoryPlannerReport> reports;
 	const auto reader = init::sim_reader({.world_frame = world});
 	const auto vehicle = init::mavsdk_vehicle({});

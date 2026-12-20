@@ -1,14 +1,17 @@
 #pragma once
 
-// Box worlds for comparing the global planners offline (planner_benchmark) and for the end-to-end
-// tests. Not part of the path3d library: only targets that link path3d_benchmark_scenes see it.
+// Box worlds for the synthetic benchmark (planner_benchmark) and for the end-to-end tests, with
+// their ground truth (clearance(), ray_hit()). Not part of the path3d library: only targets that link path3d_benchmark_scenes see it.
 
 #include "mapping/log_odds_grid_map.hpp"
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +50,53 @@ inline LogOddsUpdate scene_map(const Scene& scene, double resolution) {
 		}
 	}
 	return update;
+}
+
+/// Signed distance from `p` to the nearest obstacle of `scene`, m: negative inside one. Ground truth,
+/// independent of any map.
+inline double clearance(const Scene& scene, const Eigen::Vector3d& p) {
+	double best = std::numeric_limits<double>::infinity();
+	for (const Eigen::AlignedBox3d& box : scene.obstacles) {
+		const Eigen::Vector3d outside = (box.min() - p).cwiseMax(p - box.max()).cwiseMax(0.0);
+		const double distance = outside.norm();
+		if (distance > 0.0) {
+			best = std::min(best, distance);
+		} else {
+			/// inside: minus the distance to the nearest face
+			const double inside = std::min((p - box.min()).minCoeff(), (box.max() - p).minCoeff());
+			best = std::min(best, -inside);
+		}
+	}
+	return best;
+}
+
+/// Distance along the unit ray from `origin` in direction `dir` to the first obstacle of `scene`, or
+/// nullopt if none is closer than `max_range` (slab test against every box).
+inline std::optional<double> ray_hit(const Scene& scene, const Eigen::Vector3d& origin, const Eigen::Vector3d& dir, double max_range) {
+	double nearest = max_range;
+	bool hit = false;
+	for (const Eigen::AlignedBox3d& box : scene.obstacles) {
+		double t_near = 0.0;
+		double t_far = nearest;
+		bool misses = false;
+		for (int axis = 0; axis < 3 && !misses; ++axis) {
+			if (std::abs(dir[axis]) < 1e-12) {
+				misses = origin[axis] < box.min()[axis] || origin[axis] > box.max()[axis];
+				continue;
+			}
+			double t0 = (box.min()[axis] - origin[axis]) / dir[axis];
+			double t1 = (box.max()[axis] - origin[axis]) / dir[axis];
+			if (t0 > t1) std::swap(t0, t1);
+			t_near = std::max(t_near, t0);
+			t_far = std::min(t_far, t1);
+			misses = t_near > t_far;
+		}
+		if (misses || t_near >= nearest) continue;
+		nearest = t_near;
+		hit = true;
+	}
+	if (!hit) return std::nullopt;
+	return nearest;
 }
 
 namespace detail {

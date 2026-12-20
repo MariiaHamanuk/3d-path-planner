@@ -2,8 +2,9 @@
 PROJECT_NAME           = "3D Path Planner"
 PROJECT_BRIEF          = "path3d: mapping, planning and control of a drone in simulation"
 OUTPUT_DIRECTORY       = docs/api
-INPUT                  = 3dpath/include docs/architecture.md docs/tutorial_line_planner.md docs/planning_algorithms.md
+INPUT                  = 3dpath/include docs/architecture.md docs/tutorial_line_planner.md docs/planning_algorithms.md docs/synthetic_benchmark.md
 RECURSIVE              = YES
+IMAGE_PATH             = docs/synthetic_benchmark/scenes docs/synthetic_benchmark/results
 FILE_PATTERNS          = *.hpp *.md
 USE_MDFILE_AS_MAINPAGE = docs/architecture.md
 FULL_PATH_NAMES        = YES

@@ -123,6 +123,8 @@ if(BUILD_TESTING)
   target_link_libraries(trajectory_local_planner_test path3d path3d_benchmark_scenes)
   ament_add_gtest(d_star_lite_test test/d_star_lite_test.cpp)
   target_link_libraries(d_star_lite_test path3d)
+  ament_add_gtest(benchmark_test test/benchmark_test.cpp)
+  target_link_libraries(benchmark_test path3d path3d_benchmark_scenes)
 endif()
 
 ament_export_targets(export_path3d HAS_LIBRARY_TARGET)

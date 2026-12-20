@@ -7,12 +7,18 @@
 #include "mapping/esdf_mapper.hpp"
 #include "mapping/log_odds_mapper.hpp"
 #include "pipeline/pipeline.hpp"
+#include "planning/global/d_star_lite_global_planner.hpp"
+#include "planning/global/grid_global_planners.hpp"
+#include "planning/global/sampling_global_planners.hpp"
 #include "planning/local/trajectory_local_planner.hpp"
 
 #include <Eigen/Core>
 
+#include <array>
 #include <concepts>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace path3d::init {
 
@@ -45,6 +51,23 @@ auto local_planner(Args... args) {
 inline auto trajectory_local_planner(TrajectoryLocalPlannerConfig config, Topic<TrajectoryPlannerReport>& reports) {
 	return [config, &reports]<class M>(MapClient<M>& map, UavClient& uav)
 	           -> std::unique_ptr<LocalPlanner<M>> { return std::make_unique<TrajectoryLocalPlanner<M>>(map, uav, config, &reports); };
+}
+
+/// The names named_global_planner() knows.
+inline constexpr std::array<std::string_view, 7> kGlobalPlannerNames = {"astar", "theta", "dijkstra", "dstar", "rrt", "rrt_star", "rrt_connect"};
+
+/// A global planner factory for every map: the planner class is picked by `name` (one of
+/// kGlobalPlannerNames; another name gives RRT-Connect), the map type by the Pipeline it goes to.
+inline auto named_global_planner(std::string name, SearchPlannerConfig config) {
+	return [name = std::move(name), config]<class M>(MapClient<M>& map, UavClient& uav, const Eigen::Vector3d& goal) -> std::unique_ptr<GlobalPlanner<M>> {
+		if (name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "theta") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "dijkstra") return std::make_unique<AStarGlobalPlanner<M, ZeroHeuristic>>(map, uav, goal, config);
+		if (name == "dstar") return std::make_unique<DStarLiteGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt") return std::make_unique<RrtGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt_star") return std::make_unique<RrtStarGlobalPlanner<M>>(map, uav, goal, config);
+		return std::make_unique<RrtConnectGlobalPlanner<M>>(map, uav, goal, config);
+	};
 }
 
 }
