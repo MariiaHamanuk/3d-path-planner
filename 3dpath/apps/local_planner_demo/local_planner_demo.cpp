@@ -53,6 +53,20 @@ using namespace path3d;
 
 constexpr std::array<std::string_view, 7> kPlanners = {"astar", "theta", "dijkstra", "dstar", "rrt", "rrt_star", "rrt_connect"};
 
+/// A global planner factory for every map: the planner class is picked by `name` (one of kPlanners),
+/// the map type by the Pipeline it goes to.
+auto named_global_planner(std::string name, SearchPlannerConfig config) {
+	return [name = std::move(name), config]<class M>(MapClient<M>& map, UavClient& uav, const Eigen::Vector3d& goal) -> std::unique_ptr<GlobalPlanner<M>> {
+		if (name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "theta") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "dijkstra") return std::make_unique<AStarGlobalPlanner<M, ZeroHeuristic>>(map, uav, goal, config);
+		if (name == "dstar") return std::make_unique<DStarLiteGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt") return std::make_unique<RrtGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt_star") return std::make_unique<RrtStarGlobalPlanner<M>>(map, uav, goal, config);
+		return std::make_unique<RrtConnectGlobalPlanner<M>>(map, uav, goal, config);
+	};
+}
+
 /// What the demo keeps while it flies: its visualizers, its log and when to print the next status.
 struct DemoState {
 	std::unique_ptr<Thread> map_visualizer;
@@ -85,16 +99,7 @@ int main(int argc, char** argv) {
 	local_config.margin = 0.5;
 	local_config.global_margin = global_config.margin;
 
-	const auto global_planner = [planner_name, global_config]<class M>(MapClient<M>& map, UavClient& uav, const Eigen::Vector3d& goal)
-	    -> std::unique_ptr<GlobalPlanner<M>> {
-		if (planner_name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, global_config);
-		if (planner_name == "theta") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, global_config);
-		if (planner_name == "dijkstra") return std::make_unique<AStarGlobalPlanner<M, ZeroHeuristic>>(map, uav, goal, global_config);
-		if (planner_name == "dstar") return std::make_unique<DStarLiteGlobalPlanner<M>>(map, uav, goal, global_config);
-		if (planner_name == "rrt") return std::make_unique<RrtGlobalPlanner<M>>(map, uav, goal, global_config);
-		if (planner_name == "rrt_star") return std::make_unique<RrtStarGlobalPlanner<M>>(map, uav, goal, global_config);
-		return std::make_unique<RrtConnectGlobalPlanner<M>>(map, uav, goal, global_config);
-	};
+	const auto global_planner = named_global_planner(planner_name, global_config);
 	Topic<TrajectoryPlannerReport> reports;
 	const auto reader = init::sim_reader({.world_frame = world});
 	const auto vehicle = init::mavsdk_vehicle({});
