@@ -9,7 +9,10 @@
 #include "io/reader.hpp"
 #include "pipeline/sync.hpp"
 #include "core/threading.hpp"
+#include "profiling/scoped_timer.hpp"
 #include "io/vehicle.hpp"
+
+#include <Eigen/Core>
 
 #include <atomic>
 #include <chrono>
@@ -18,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace path3d {
 
@@ -62,6 +66,7 @@ private:
 		while (running()) {
 			const Msg<SensorFrame> frame = m_sync.next(m_config.idle_flush);
 			if (frame) {
+				profiling::ScopedTime timer("mapper::integrate");
 				m_mapper.integrate(*frame);
 				++m_integrated_count;
 			}
@@ -77,6 +82,7 @@ private:
 
 			if (!keyframe_due && !diff_due) continue;
 
+			profiling::ScopedTime timer(keyframe_due ? "mapper::make_keyframe" : "mapper::make_diff");
 			if (auto update = m_mapper.make_update(keyframe_due)) {
 				published_version = m_mapper.version();
 				if (frame) published_stamp = frame->stamp;
@@ -146,12 +152,21 @@ private:
 			const bool ready = m_planner.prepare();
 			if (pending && ready) {
 				++m_plan_call_count;
+				profiling::ScopedTime timer("global_planner::plan");
 				GlobalPath plan = m_planner.plan(*pending);
+				profiling::record_value("global_planner::failed", plan.status == PlanStatus::Failed);
+				if (plan.status == PlanStatus::Ok) profiling::record_value("global_planner::path_length_m", path_length(plan.waypoints));
 				plan.request_id = pending->id;
 				m_down.publish(std::move(plan));
 				pending.reset();
 			}
 		}
+	}
+
+	static double path_length(const std::vector<Eigen::Vector3d>& points) {
+		double length = 0.0;
+		for (std::size_t i = 1; i < points.size(); ++i) length += (points[i] - points[i - 1]).norm();
+		return length;
 	}
 
 	void on_stop() override { m_requests->close(); }
@@ -223,6 +238,7 @@ private:
 			}
 
 			if (m_planner.prepare()) {
+				profiling::ScopedTime timer("local_planner::plan");
 				++m_cycle_count;
 				LocalStep step = m_planner.plan(pending_global_plan.get());
 				pending_global_plan.reset();

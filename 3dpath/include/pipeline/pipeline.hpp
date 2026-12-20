@@ -155,6 +155,7 @@ public:
 	Topic<Trajectory>& trajectories() { return m_trajectories; }
 	PlanPipe& routes() { return m_pipe; }
 	CommanderThread& commander() { return m_commander; }
+	MappingThread<M>& mapping() { return m_mapping; }
 
 	GlobalThread& global_thread() { return *m_global_thread; }
 	LocalThread& local_thread() { return *m_local_thread; }

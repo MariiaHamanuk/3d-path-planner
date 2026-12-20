@@ -2,7 +2,7 @@
  * @brief Flies the drone to a goal around obstacles: a global planner plans the path, the
  * TrajectoryLocalPlanner flies it. The drone must already be flying.
  *
- * Usage: ros2 run path3d local_planner_demo <x> <y> <z> [world] [planner] [map]
+ * Usage: ros2 run path3d local_planner_demo <x> <y> <z> [world] [planner] [map] [--profile]
  *   x y z    the goal in the world frame (ENU: x east, y north, z up), m
  *   world    default | city (must be the world the simulation runs)
  *   planner  astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
@@ -31,6 +31,7 @@
 #include "planning/global/d_star_lite_global_planner.hpp"
 #include "planning/global/grid_global_planners.hpp"
 #include "planning/global/sampling_global_planners.hpp"
+#include "profiling/collector.hpp"
 #include "visualization/esdf_map_visualizer.hpp"
 #include "visualization/log_odds_map_visualizer.hpp"
 #include "visualization/plan_visualizer.hpp"
@@ -38,7 +39,9 @@
 #include <chrono>
 #include <concepts>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -55,6 +58,7 @@ struct Options {
 	Eigen::Vector3d goal;
 	std::string world;
 	std::string planner_name;
+	bool profile = false;
 };
 
 template <class Map>
@@ -109,6 +113,10 @@ int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mappe
 
 	if (!pipeline.wait_until_ready()) return 0;
 	std::cout << "flying from " << pipeline.uav().position()->transpose() << " to " << options.goal.transpose() << " with " << options.planner_name << "\n";
+	std::optional<profiling::Collector> profiler;
+	if (options.profile) profiler.emplace("data/" + options.world + "_" + options.planner_name + ".csv");
+	const TimeSec sim_start = pipeline.uav().pose()->stamp;
+	const auto wall_start = std::chrono::steady_clock::now();
 	pipeline.fly_to(options.goal);
 
 	// Log with a status line every second. At the goal the planner keeps the drone there (the demo
@@ -117,12 +125,25 @@ int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mappe
 	auto next_status = std::chrono::steady_clock::now();
 	bool arrived = false;
 	std::string ended = "stopped (Ctrl-C)";
+	const auto save_metrics = [&] {
+		const std::chrono::duration<double> wall_time = std::chrono::steady_clock::now() - wall_start;
+		profiling::record_value("simulation::rtf", (pipeline.uav().pose()->stamp - sim_start) / wall_time.count());
+		profiling::record_value("flight::arrived", arrived);
+		profiling::record_value("flight::duration_s", log.duration());
+		profiling::record_value("mapper::dropped_frames", pipeline.mapping().dropped_count());
+		profiling::record_value("mapper::unsynced_frames", pipeline.mapping().unsynced_count());
+		profiling::record_value("local_planner::request_timeouts", pipeline.local_thread().request_timeout_count());
+		profiling::record_value("local_planner::stale_routes", pipeline.local_thread().stale_route_count());
+		profiling::record_value("commander::holds", pipeline.commander().hold_count());
+		profiler.reset();
+	};
 	while (!pipeline.interrupted()) {
 		pipeline.logger().process();
 		if (!arrived && log.arrived()) {
 			arrived = true;
 			std::cout << "arrived: holding the drone at the goal; press Ctrl-C to stop\n";
 			log.summary();
+			save_metrics();
 		}
 		if (!pipeline.flying()) {
 			const auto state = pipeline.vehicle_state();
@@ -144,19 +165,23 @@ int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mappe
 	pipeline.logger().process();
 	std::cout << ended << "\n";
 	log.summary();
+	save_metrics();
 	return 0;
 }
 
 }
 
 int main(int argc, char** argv) {
+	const bool profile = std::string_view(argv[argc - 1]) == "--profile";
+	if (profile) --argc;
 	if (argc < 4) {
-		std::cerr << "usage: local_planner_demo <x> <y> <z> [world] [" << kPlanners << "] [" << kMaps << "]\n";
+		std::cerr << "usage: local_planner_demo <x> <y> <z> [world] [" << kPlanners << "] [" << kMaps << "] [--profile]\n";
 		return 2;
 	}
 	const Options options{.goal = Eigen::Vector3d(std::stod(argv[1]), std::stod(argv[2]), std::stod(argv[3])),
 	                      .world = argc > 4 ? argv[4] : "default",
-	                      .planner_name = argc > 5 ? argv[5] : "astar"};
+	                      .planner_name = argc > 5 ? argv[5] : "astar",
+	                      .profile = profile};
 	const std::string map_name = argc > 6 ? argv[6] : "log_odds";
 
 	const LogOddsMapperConfig mapper_config{.resolution = 0.5, .max_range = 30.0};

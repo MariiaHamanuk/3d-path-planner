@@ -63,6 +63,8 @@ public:
 	/// The planner has brought the drone to the goal.
 	bool arrived() const { return m_last && m_last->state == TrajectoryPlannerState::Arrived; }
 
+	TimeSec duration() const { return m_last ? time(m_last->stamp) : 0.0; }
+
 	/// What happened over the whole flight.
 	void summary() const {
 		const std::string line = std::format(

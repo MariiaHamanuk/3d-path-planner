@@ -30,6 +30,7 @@ find_package(MAVSDK REQUIRED)
 # headers uses only Eigen + OpenCV + std types (consumers use SimReader through Reader).
 add_library(path3d src/core/threading.cpp src/io/sim_reader.cpp src/io/mavsdk_vehicle.cpp
   src/mapping/log_odds_mapper.cpp src/mapping/incremental_esdf.cpp src/mapping/esdf_mapper.cpp
+  src/profiling/collector.cpp
   src/visualization/log_odds_map_visualizer.cpp src/visualization/esdf_map_visualizer.cpp
   src/visualization/plan_visualizer.cpp)
 target_include_directories(path3d

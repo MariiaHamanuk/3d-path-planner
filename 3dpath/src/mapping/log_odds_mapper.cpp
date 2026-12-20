@@ -1,5 +1,7 @@
 #include "mapping/log_odds_mapper.hpp"
 
+#include "profiling/scoped_timer.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -126,6 +128,7 @@ std::optional<LogOddsMapper::Update> LogOddsMapper::make_update(bool keyframe) {
 		update.cells.push_back({index.x(), index.y(), index.z(), value});
 	};
 	if (keyframe) {
+		profiling::record_value("mapper::map_voxels", m_map.known_count());
 		update.cells.reserve(m_map.voxels().size());
 		for (const auto& [key, value] : m_map.voxels()) add_cell(key, value);
 	} else {
