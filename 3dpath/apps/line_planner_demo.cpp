@@ -27,7 +27,7 @@
 #include <iostream>
 #include <numbers>
 #include <string>
-#include <thread>
+#include <utility>
 
 using namespace std::chrono_literals;
 
@@ -42,31 +42,37 @@ int main(int argc, char** argv) {
 
 	using namespace path3d;
 
-	PipelineConfig pipeline_config;
-	pipeline_config.mapping.keyframe_period = 1000ms;  // the planners' maps are ready sooner
-	pipeline_config.mapping.publish_period = 0.1;
+	RunOptions options;
+	options.config.mapping.keyframe_period = 1000ms;  // the planners' maps are ready sooner
+	options.config.mapping.publish_period = 0.1;
+	options.period = 1s;  // how often on_tick reports
+
+	// The line: from where the drone is when it is ready, `distance` m in the direction `yaw`, at the same height.
+	const auto line_end = [&](const Eigen::Vector3d& start) {
+		const Eigen::Vector3d goal = start + distance * Eigen::Vector3d(std::cos(yaw), std::sin(yaw), 0.0);
+		std::cout << "flying from " << start.transpose() << " to " << goal.transpose() << "\n";
+		return goal;
+	};
 
 	Topic<TrajectoryPlannerReport> reports;  // the line planner publishes none; the visualizer wants the topic
-	Pipeline<LogOddsGridMap> pipeline({.mapper = init::log_odds_mapper({.resolution = 0.5, .max_range = 30.0}),
-	                                   .reader = init::sim_reader({.world_frame = world}),
-	                                   .vehicle = init::mavsdk_vehicle({}),
-	                                   .global_planner = init::global_planner<LineGlobalPlanner>(),
-	                                   .local_planner = init::local_planner<LineLocalPlanner>(2.0)},  // m/s
-	                                  pipeline_config);
-	LogOddsMapVisualizer map_visualizer(pipeline.map_updates(), {.frame_id = world, .rate_hz = 5.0});
-	PlanVisualizer plan_visualizer(pipeline.routes().down(), pipeline.sensors().pose, pipeline.trajectories(), reports, {.frame_id = world});
-	if (!pipeline.wait_until_ready()) return 0;
-
-	// The line: from here, `distance` m in the direction `yaw`, at the same height.
-	const Eigen::Vector3d start = *pipeline.uav().position();
-	const Eigen::Vector3d goal = start + distance * Eigen::Vector3d(std::cos(yaw), std::sin(yaw), 0.0);
-	std::cout << "flying from " << start.transpose() << " to " << goal.transpose() << "\n";
-	pipeline.fly_to(goal);
-
-	// Report until the drone arrives.
-	while (!pipeline.interrupted() && (*pipeline.uav().position() - goal).norm() > 0.5) {
-		std::cout << "distance to the goal: " << (*pipeline.uav().position() - goal).norm() << " m\n";
-		std::this_thread::sleep_for(1s);
-	}
-	std::cout << (pipeline.interrupted() ? "stopped\n" : "arrived\n");
+	const RunEnd end = run_pipeline<LogOddsGridMap>(
+	    {.mapper = init::log_odds_mapper({.resolution = 0.5, .max_range = 30.0}),
+	     .reader = init::sim_reader({.world_frame = world}),
+	     .vehicle = init::mavsdk_vehicle({}),
+	     .global_planner = init::global_planner<LineGlobalPlanner>(),
+	     .local_planner = init::local_planner<LineLocalPlanner>(2.0)},  // m/s
+	    line_end, options,
+	    // Visualizers, kept while the drone flies.
+	    [&](Pipeline<LogOddsGridMap>& pipeline) {
+		    return std::pair{std::make_unique<LogOddsMapVisualizer>(pipeline.map_updates(), LogOddsMapVisualizerConfig{.frame_id = world, .rate_hz = 5.0}),
+		                     std::make_unique<PlanVisualizer>(pipeline.routes().down(), pipeline.sensors().pose, pipeline.trajectories(), reports,
+		                                                      PlanVisualizerConfig{.frame_id = world})};
+	    },
+	    // Report until the drone arrives.
+	    [](Pipeline<LogOddsGridMap>& pipeline, auto&) {
+		    const double left = (*pipeline.uav().position() - *pipeline.goal()).norm();
+		    std::cout << "distance to the goal: " << left << " m\n";
+		    return left > 0.5;
+	    });
+	std::cout << (end == RunEnd::Done ? "arrived" : to_string(end)) << "\n";
 }

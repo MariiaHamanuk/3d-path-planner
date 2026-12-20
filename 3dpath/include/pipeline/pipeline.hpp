@@ -17,12 +17,14 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <concepts>
 #include <csignal>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <thread>
+#include <type_traits>
 
 /// The whole flying pipeline in one object: the app passes one factory per swappable component
 /// (mapper, reader, vehicle, global and local planner) and Pipeline builds and wires everything else.
@@ -46,8 +48,9 @@ inline const std::atomic<bool>& install_interrupt_handler() {
  * The constructor calls the factories for everything that runs before there is a goal (mapper,
  * reader, vehicle), starts mapping and the commander, and installs the Ctrl-C handler.
  * wait_until_ready() waits for a flying drone that takes our setpoints; fly_to() calls the planner
- * factories for a goal and starts the planning threads. The app keeps its own main loop, logging
- * (add consumers to logger()) and visualizers (built from the topics below, after the Pipeline).
+ * factories for a goal and starts the planning threads. run_pipeline() runs the usual main loop
+ * around it; an app can also keep its own. Logging (add consumers to logger()) and visualizers
+ * (built from the topics below, after the Pipeline) belong to the app.
  *
  * Members are declared in dependency order and destroyed in reverse: planning threads, planners,
  * commander (which sends a last hold), vehicle, reader, logger, clients, mapping.
@@ -115,6 +118,7 @@ public:
 	/// Builds the planners for `goal` and starts their threads. Call once.
 	void fly_to(const Eigen::Vector3d& goal) {
 		assert(!m_global_thread && "fly_to() called twice");
+		m_goal = goal;
 		m_global_planner = m_factories.global_planner(m_global_map, m_global_uav, goal);
 		m_local_planner = m_factories.local_planner(m_local_map, m_local_uav);
 		m_global_thread.emplace(*m_global_planner, m_pipe, std::nullopt, m_config.global_planning);
@@ -129,6 +133,9 @@ public:
 		if (m_global_thread) m_global_thread->stop();
 		m_commander.stop();
 	}
+
+	/// The goal fly_to() got, or nullopt before it.
+	const std::optional<Eigen::Vector3d>& goal() const { return m_goal; }
 
 	/// True once Ctrl-C was pressed.
 	bool interrupted() const { return m_interrupted; }
@@ -184,6 +191,94 @@ private:
 	std::unique_ptr<LocalPlannerT> m_local_planner;
 	std::optional<GlobalThread> m_global_thread;
 	std::optional<LocalThread> m_local_thread;
+	std::optional<Eigen::Vector3d> m_goal;
 };
+
+/// How run_pipeline() ended.
+enum class RunEnd {
+	NotReady,    ///< Ctrl-C before the drone was ready: it never flew.
+	Interrupted, ///< Ctrl-C while flying.
+	Disarmed,    ///< The drone was disarmed (for example after a crash).
+	LeftGuided,  ///< The drone left GUIDED mode (another mode was chosen).
+	Done,        ///< on_tick asked to stop.
+};
+
+inline const char* to_string(RunEnd end) {
+	switch (end) {
+		case RunEnd::NotReady: return "stopped before the drone was ready";
+		case RunEnd::Interrupted: return "stopped (Ctrl-C)";
+		case RunEnd::Disarmed: return "stopped: the drone was disarmed (a crash?)";
+		case RunEnd::LeftGuided: return "stopped: the drone left GUIDED mode";
+		case RunEnd::Done: return "done";
+	}
+	return "unknown";
+}
+
+/// Settings of run_pipeline().
+struct RunOptions {
+	PipelineConfig config = {};                                   ///< Settings of the Pipeline.
+	std::chrono::milliseconds period = std::chrono::milliseconds(100);  ///< How often on_tick runs.
+};
+
+namespace detail {
+
+/// The default on_end of run_pipeline(): does nothing.
+struct IgnoreEnd {
+	template <class... Args>
+	void operator()(Args&&...) const {}
+};
+
+}
+
+/// A goal: a point, or a callable that makes it from where the drone is when it is ready. Give the
+/// callable a `-> Eigen::Vector3d` return type: an Eigen expression returned by `auto` can point to
+/// temporaries that are gone.
+template <class G>
+concept GoalSource = std::same_as<std::remove_cvref_t<G>, Eigen::Vector3d> || std::is_invocable_r_v<Eigen::Vector3d, G&, const Eigen::Vector3d&>;
+
+/**
+ * @brief Flies a Pipeline built from `factories` to `goal`, until Ctrl-C, the drone stops taking our
+ * setpoints, or on_tick returns false.
+ *
+ * 1. Builds the Pipeline, then calls `attach(pipeline)`. What attach returns (visualizers, log
+ *    consumers, the app's state) lives until the end and is destroyed before the Pipeline.
+ * 2. Waits for a flying drone, makes the goal (calling `goal(start)` if it is a callable) and calls
+ *    fly_to().
+ * 3. Every `options.period`: processes the logs, checks that the drone still flies, and calls
+ *    `on_tick(pipeline, attached)`.
+ * 4. Stops the Pipeline, processes the last logs and calls `on_end(pipeline, attached, end)`.
+ *
+ * It reads no command line and prints nothing but what the Pipeline prints while waiting.
+ */
+template <ReplicatedMap M, class Attach, class Tick, class End = detail::IgnoreEnd>
+    requires std::invocable<Attach&, Pipeline<M>&> && std::predicate<Tick&, Pipeline<M>&, std::invoke_result_t<Attach&, Pipeline<M>&>&> &&
+             std::invocable<End&, Pipeline<M>&, std::invoke_result_t<Attach&, Pipeline<M>&>&, RunEnd>
+RunEnd run_pipeline(typename Pipeline<M>::Factories factories, GoalSource auto goal, const RunOptions& options, Attach attach, Tick on_tick, End on_end = {}) {
+	Pipeline<M> pipeline(std::move(factories), options.config);
+	auto attached = attach(pipeline);
+	const RunEnd end = [&] {
+		if (!pipeline.wait_until_ready()) return RunEnd::NotReady;
+		// The callable first: Eigen's catch-all constructor makes anything look convertible to a vector.
+		if constexpr (std::is_invocable_v<decltype(goal)&, const Eigen::Vector3d&>) {
+			pipeline.fly_to(goal(*pipeline.uav().position()));
+		} else {
+			pipeline.fly_to(goal);
+		}
+		while (!pipeline.interrupted()) {
+			pipeline.logger().process();
+			if (!pipeline.flying()) {
+				const auto state = pipeline.vehicle_state();
+				return state && !state->armed ? RunEnd::Disarmed : RunEnd::LeftGuided;
+			}
+			if (!on_tick(pipeline, attached)) return RunEnd::Done;
+			std::this_thread::sleep_for(options.period);
+		}
+		return RunEnd::Interrupted;
+	}();
+	pipeline.stop();
+	pipeline.logger().process();
+	on_end(pipeline, attached, end);
+	return end;
+}
 
 }
