@@ -1,13 +1,14 @@
 #include "mapping/log_odds_grid_map.hpp"
 #include "pipeline/threads.hpp"
-#include "planning/benchmark_scenes.hpp"
-#include "planning/search_planners.hpp"
-#include "planning/trajectory_local_planner.hpp"
+#include "planning/global/grid_global_planners.hpp"
+#include "planning/local/trajectory_local_planner.hpp"
+#include "scenes.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <numbers>
@@ -87,9 +88,7 @@ std::vector<Eigen::Vector3d> positions(const Trajectory& trajectory) {
 
 /// Whether the straight lines from point to point stay out of the occupied voxels (no margin).
 bool clear_of_obstacles(const LogOddsGridMap& map, const std::vector<Eigen::Vector3d>& points) {
-	SearchSpaceConfig config;
-	config.margin = 0.0;
-	const OccupancySpace<LogOddsGridMap> space(map, Eigen::AlignedBox3d(Eigen::Vector3d::Constant(-1000), Eigen::Vector3d::Constant(1000)), config);
+	const ContinuousSearchSpace<LogOddsGridMap> space(map, Eigen::AlignedBox3d(Eigen::Vector3d::Constant(-1000), Eigen::Vector3d::Constant(1000)), 0.0, true);
 	for (std::size_t i = 1; i < points.size(); ++i) {
 		if (!space.segment_free(points[i - 1], points[i])) return false;
 	}
@@ -104,10 +103,10 @@ struct World {
 	}
 
 	/// One control cycle at the drone's pose; then the drone moves on by one cycle.
-	LocalStep<ReplanRequest> cycle(const GlobalPath* new_route = nullptr) {
+	LocalStep cycle(const GlobalPath* new_route = nullptr) {
 		poses.publish(pose_at(position, stamp, yaw));
 		EXPECT_TRUE(planner.prepare());
-		LocalStep<ReplanRequest> step = planner.plan(new_route);
+		LocalStep step = planner.plan(new_route);
 		if (step.trajectory) {
 			if (const std::optional<Setpoint> next = step.trajectory->sample(stamp + cycle_time)) position = next->position;
 		}
@@ -119,7 +118,7 @@ struct World {
 	std::vector<Trajectory> fly(std::size_t max_cycles = 2000) {
 		std::vector<Trajectory> flown;
 		for (std::size_t i = 0; i < max_cycles && planner.state() == State::Following; ++i) {
-			LocalStep<ReplanRequest> step = cycle();
+			LocalStep step = cycle();
 			EXPECT_FALSE(step.request);
 			flown.push_back(*step.trajectory);
 		}
@@ -129,7 +128,7 @@ struct World {
 	/// Cycles until the commanded speed reaches `speed` (at most `max_cycles`).
 	void speed_up_to(double speed, std::size_t max_cycles = 100) {
 		for (std::size_t i = 0; i < max_cycles; ++i) {
-			const LocalStep<ReplanRequest> step = cycle();
+			const LocalStep step = cycle();
 			if (step.trajectory->points.front().velocity.norm() >= speed - 1e-9) return;
 		}
 		ADD_FAILURE() << "never reached " << speed << " m/s";
@@ -170,7 +169,7 @@ void expect_acceleration_limited(const Trajectory& trajectory, double accelerati
 }
 
 /// Both planners with their threads, as in line_planner_test.cpp: A* and the local planner, on a map
-/// with the given occupied voxels. Both use the default SearchSpaceConfig.
+/// with the given occupied voxels. Both use the default margin and unknown-space settings.
 struct Fixture {
 	explicit Fixture(Eigen::Vector3d goal, std::vector<LogOddsCell> occupied = {})
 	    : local_map(map_updates),
@@ -204,8 +203,8 @@ struct Fixture {
 	AStarGlobalPlanner<LogOddsGridMap> global;
 	Planner local;
 	std::shared_ptr<LatestSlot<Trajectory>> trajectories_latest;
-	GlobalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> global_thread;
-	LocalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> local_thread;
+	GlobalPlanningThread<LogOddsGridMap> global_thread;
+	LocalPlanningThread<LogOddsGridMap> local_thread;
 };
 
 /// A wall across the line y = 0 at x 2.5-3 m, from y -2 m to 2 m and up to 5 m.
@@ -226,7 +225,7 @@ TEST(TrajectoryLocalPlanner, RequestsNoPathEveryCycleAndHovers) {
 	world.position = xyz(1, 2, 3);
 	for (int i = 0; i < 3; ++i) {
 		const TimeSec stamp = world.stamp;
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		ASSERT_TRUE(step.request);
 		EXPECT_EQ(step.request->reason, ReplanReason::NoPath);
 		EXPECT_DOUBLE_EQ(step.request->stamp, stamp);
@@ -244,7 +243,7 @@ TEST(TrajectoryLocalPlanner, HoverPointStaysWhereTheDroneStopped) {
 	/// the pose drifts: the request says where the drone is, the hover point stays
 	world.position = xyz(1.5, 2, 3);
 	const TimeSec stamp = world.stamp;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	ASSERT_TRUE(step.request);
 	EXPECT_EQ(step.request->position, xyz(1.5, 2, 3));
 	expect_hover(*step.trajectory, xyz(1, 2, 3), stamp);
@@ -257,10 +256,10 @@ TEST(TrajectoryLocalPlanner, BacksOffAfterAFailedAnswerInSimTime) {
 
 	const GlobalPath answer = failed();
 	world.stamp = 10.0;
-	LocalStep<ReplanRequest> step = world.cycle(&answer);
+	LocalStep step = world.cycle(&answer);
 	EXPECT_FALSE(step.request);
 	expect_hover(*step.trajectory, xyz(0, 0, 2), 10.0);
-	EXPECT_EQ(world.planner.state(), State::BackingOff);
+	EXPECT_EQ(world.planner.state(), State::Waiting);
 
 	for (const TimeSec stamp : {10.5, 10.9}) {
 		world.stamp = stamp;
@@ -280,16 +279,16 @@ TEST(TrajectoryLocalPlanner, TreatsARouteWithoutTwoWaypointsAsFailed) {
 	World world;
 	world.cycle();
 	const GlobalPath single = route({xyz(0, 0, 2)});
-	LocalStep<ReplanRequest> step = world.cycle(&single);
+	LocalStep step = world.cycle(&single);
 	EXPECT_FALSE(step.request);
-	EXPECT_EQ(world.planner.state(), State::BackingOff);
+	EXPECT_EQ(world.planner.state(), State::Waiting);
 
 	World other;
 	other.cycle();
 	const GlobalPath repeated = route({xyz(0, 0, 2), xyz(0, 0, 2)});
 	step = other.cycle(&repeated);
 	EXPECT_FALSE(step.request);
-	EXPECT_EQ(other.planner.state(), State::BackingOff);
+	EXPECT_EQ(other.planner.state(), State::Waiting);
 }
 
 // --- Following ---
@@ -298,7 +297,7 @@ TEST(TrajectoryLocalPlanner, TrajectoryStartsAtThePoseStampAndCoversTheHorizon) 
 	World world;
 	world.stamp = 5.0;
 	const GlobalPath path = route({xyz(0, 0, 2), xyz(10, 0, 2)});
-	const LocalStep<ReplanRequest> step = world.cycle(&path);
+	const LocalStep step = world.cycle(&path);
 	EXPECT_FALSE(step.request);
 	ASSERT_TRUE(step.trajectory);
 	EXPECT_EQ(world.planner.state(), State::Following);
@@ -363,7 +362,7 @@ TEST(TrajectoryLocalPlanner, KeepsTheDriftedDroneOnThePath) {
 	world.cycle(&path);
 	/// 1 m to the side, less than the deviation distance: the trajectory stays on the path
 	world.position = xyz(world.position.x(), 1, 2);
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	EXPECT_FALSE(step.request);
 	for (const Setpoint& point : step.trajectory->points) EXPECT_NEAR(point.position.y(), 0.0, 1e-9);
 }
@@ -376,7 +375,7 @@ TEST(TrajectoryLocalPlanner, AsksForANewRouteWhenDeviated) {
 	const Eigen::Vector3d deviated = world.position;
 	for (int i = 0; i < 2; ++i) {
 		const TimeSec stamp = world.stamp;
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		ASSERT_TRUE(step.request);
 		EXPECT_EQ(step.request->reason, ReplanReason::Deviated);
 		EXPECT_EQ(step.request->position, deviated);
@@ -397,7 +396,7 @@ TEST(TrajectoryLocalPlanner, DoesNotJumpToANearbyPartOfThePath) {
 	/// 3 m above the way out but 0.5 m below the way back, which is 15 m further along: not a
 	/// place on the path, so it asks for a new route
 	world.position.z() = 5.0;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	ASSERT_TRUE(step.request);
 	EXPECT_EQ(step.request->reason, ReplanReason::Deviated);
 	EXPECT_EQ(world.planner.state(), State::Waiting);
@@ -476,14 +475,14 @@ TEST(TrajectoryLocalPlanner, HoversAtTheGoalAfterArriving) {
 	ASSERT_EQ(world.planner.state(), State::Arrived);
 	for (int i = 0; i < 3; ++i) {
 		const TimeSec stamp = world.stamp;
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		EXPECT_FALSE(step.request);
 		expect_hover(*step.trajectory, goal, stamp);
 	}
 	/// pushed away: it flies back to the goal and does not ask for a route
 	world.position = xyz(5, 1, 2);
 	const TimeSec stamp = world.stamp;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	EXPECT_FALSE(step.request);
 	expect_hover(*step.trajectory, goal, stamp);
 }
@@ -518,7 +517,7 @@ TEST(TrajectoryLocalPlanner, BrakesBeforeAnObstacleAndAsksForANewRoute) {
 	world.updates.publish(keyframe(wall(), 2));
 	const double stop_x = 2.0 - kConfig.stop_buffer;
 	for (int i = 0; i < 30; ++i) {
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		ASSERT_TRUE(step.request);
 		EXPECT_EQ(step.request->reason, ReplanReason::Blocked);
 		EXPECT_LE(step.request->position.x(), stop_x + 1e-9);
@@ -528,7 +527,7 @@ TEST(TrajectoryLocalPlanner, BrakesBeforeAnObstacleAndAsksForANewRoute) {
 	/// stopped: hovers where it stopped, and asks from there
 	EXPECT_EQ(world.planner.state(), State::Waiting);
 	const Eigen::Vector3d stopped = world.position;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	expect_hover(*step.trajectory, stopped, step.trajectory->stamp);
 	EXPECT_EQ(step.request->position, stopped);
 	EXPECT_GT(stopped.x(), stop_x - 0.3);
@@ -545,7 +544,7 @@ TEST(TrajectoryLocalPlanner, BrakesHardButFeasiblyForAnObstacleInsideTheBrakingD
 	world.updates.publish(keyframe(wall_at(wall_x), 2));
 	std::vector<Eigen::Vector3d> commanded{world.position};
 	for (int i = 0; i < 40 && world.planner.state() == State::Following; ++i) {
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		/// (the cycle that stops following plans the next state's trajectory)
 		if (world.planner.state() == State::Following) expect_acceleration_limited(*step.trajectory, kConfig.emergency_deceleration);
 		for (const Setpoint& point : step.trajectory->points) {
@@ -573,7 +572,7 @@ TEST(TrajectoryLocalPlanner, ReportsTheBlockageAndTheEmergencyStop) {
 	const double wall_x = std::floor((world.position.x() + 3.5) / kResolution) * kResolution;
 	world.updates.publish(keyframe(wall_at(wall_x), 2));
 	const Eigen::Vector3d before = world.position;
-	world.cycle();
+	const LocalStep step = world.cycle();
 	const auto report = world.report->latest();
 	EXPECT_TRUE(report->blocked);
 	EXPECT_TRUE(report->emergency);
@@ -582,7 +581,8 @@ TEST(TrajectoryLocalPlanner, ReportsTheBlockageAndTheEmergencyStop) {
 	EXPECT_NEAR(report->braking_distance, kConfig.max_speed * kConfig.max_speed / (2 * kConfig.max_acceleration), 1e-6);
 	ASSERT_TRUE(report->stop_point);
 	EXPECT_LT(report->stop_point->x(), wall_x);
-	EXPECT_EQ(report->request, ReplanReason::Blocked);
+	ASSERT_TRUE(step.request);
+	EXPECT_EQ(step.request->reason, ReplanReason::Blocked);
 	ASSERT_TRUE(report->path);
 	EXPECT_EQ(report->path->size(), world.planner.path().size());
 }
@@ -600,7 +600,7 @@ TEST(TrajectoryLocalPlanner, NeverFliesOnIntoAnObstacleFromInsideItsMargin) {
 	std::vector<Eigen::Vector3d> flown{world.position};
 	bool escaped = false;
 	for (int i = 0; i < 40 && !escaped; ++i) {
-		const LocalStep<ReplanRequest> step = world.cycle();
+		const LocalStep step = world.cycle();
 		EXPECT_TRUE(clear_of_obstacles(world.map.map(), positions(*step.trajectory)));
 		for (const Setpoint& point : step.trajectory->points) EXPECT_LT(point.position.x(), ahead * kResolution);
 		flown.push_back(world.position);
@@ -618,7 +618,7 @@ TEST(TrajectoryLocalPlanner, ResumesFollowingWithANewRoute) {
 	ASSERT_TRUE(world.cycle().request);
 
 	const GlobalPath around = route({world.position, xyz(1, -3.5, 2), xyz(6, -3.5, 2), xyz(10, 0, 2)});
-	const LocalStep<ReplanRequest> step = world.cycle(&around);
+	const LocalStep step = world.cycle(&around);
 	EXPECT_FALSE(step.request);
 	EXPECT_EQ(world.planner.state(), State::Following);
 	EXPECT_GT((step.trajectory->points.back().position - step.trajectory->points.front().position).norm(), 1.0);
@@ -647,7 +647,7 @@ TEST(TrajectoryLocalPlanner, EscapesFromInsideTheMarginBeforeAskingForARoute) {
 	World world({{.x = 1, .y = 0, .z = 4, .log_odds = 3.0f}});
 	const Eigen::Vector3d start = xyz(0.25, 0.25, 2.25);
 	world.position = start;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	EXPECT_FALSE(step.request);
 	EXPECT_EQ(world.planner.state(), State::Escaping);
 	const Trajectory& trajectory = *step.trajectory;
@@ -677,7 +677,7 @@ TEST(TrajectoryLocalPlanner, EscapesWhenBlockedInsideTheMarginInsteadOfDeadlocki
 	for (int i = 0; i < 5 && world.planner.state() != State::Escaping; ++i) world.cycle();
 	ASSERT_EQ(world.planner.state(), State::Escaping);
 
-	LocalStep<ReplanRequest> step;
+	LocalStep step;
 	for (int i = 0; i < 20 && !step.request; ++i) step = world.cycle();
 	ASSERT_TRUE(step.request);
 	EXPECT_EQ(step.request->reason, ReplanReason::Blocked);
@@ -698,7 +698,7 @@ TEST(TrajectoryLocalPlanner, WaitsAfterAFailedAnswerToABlockedRouteAndAsksAgainL
 	const TimeSec failed_at = world.stamp;
 	EXPECT_FALSE(world.cycle(&answer).request);
 	while (world.stamp < failed_at + kConfig.replan_backoff - 1e-9) EXPECT_FALSE(world.cycle().request) << "at " << world.stamp;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	ASSERT_TRUE(step.request);
 	EXPECT_EQ(step.request->reason, ReplanReason::Blocked);
 }
@@ -717,7 +717,7 @@ TEST(TrajectoryLocalPlanner, WaitsAfterARouteThatIsBlockedAtOnce) {
 	const TimeSec answered = world.stamp;
 	EXPECT_FALSE(world.cycle(&same).request);
 	while (world.stamp < answered + kConfig.replan_backoff - 1e-9) EXPECT_FALSE(world.cycle().request) << "at " << world.stamp;
-	const LocalStep<ReplanRequest> step = world.cycle();
+	const LocalStep step = world.cycle();
 	ASSERT_TRUE(step.request);
 	EXPECT_EQ(step.request->reason, ReplanReason::Blocked);
 }
@@ -731,7 +731,7 @@ TEST(TrajectoryLocalPlanner, PlansFromTheRealDroneWhenItFallsBehind) {
 
 	/// the drone stops following (the autopilot lags): the plan would run away from it
 	const Eigen::Vector3d stuck = world.position;
-	LocalStep<ReplanRequest> step;
+	LocalStep step;
 	bool resynced = false;
 	for (int i = 0; i < 10 && !resynced; ++i) {
 		world.poses.publish(pose_at(stuck, world.stamp));
@@ -815,12 +815,13 @@ TEST(TrajectoryLocalPlannerThreads, ReplansAroundAnObstacleThatAppears) {
 	EXPECT_GE(f.global_thread.plan_call_count(), 2u);
 }
 
+
 // --- End to end ---
 
-TEST(TrajectoryLocalPlanner, ReachesTheGoalOfEveryBenchmarkSceneWithAStar) {
-	/// as in the demo: the global planner keeps `global_margin`
-	SearchSpaceConfig space = kConfig.space;
-	space.margin = kConfig.global_margin;
+/// A* and the local planner fly together, without threads, over every benchmark scene (whole map
+/// known from the start). The pipe is simulated: a request gets a number and its answer reaches the
+/// local planner in the next cycle. The drone flies the trajectories perfectly.
+TEST(TrajectoryLocalPlanner, FliesToTheGoalOfEveryBenchmarkSceneWithAStar) {
 	for (const Scene& scene : benchmark_scenes()) {
 		SCOPED_TRACE(scene.name);
 		Topic<LogOddsGridMap::Update> updates;
@@ -830,7 +831,9 @@ TEST(TrajectoryLocalPlanner, ReachesTheGoalOfEveryBenchmarkSceneWithAStar) {
 		UavClient uav(poses);
 		UavClient global_uav(poses);
 		updates.publish(scene_map(scene, kResolution));
-		AStarGlobalPlanner<LogOddsGridMap> global(global_map, global_uav, scene.goal, SearchPlannerConfig{.space = space, .max_altitude = scene.max_altitude});
+		/// as in the demo: the global planner keeps `global_margin`
+		AStarGlobalPlanner<LogOddsGridMap> global(global_map, global_uav, scene.goal,
+		                                          SearchPlannerConfig{.margin = kConfig.global_margin, .max_altitude = scene.max_altitude});
 		Planner local(local_map, uav, kConfig);
 		ASSERT_TRUE(global.prepare());
 
@@ -842,9 +845,8 @@ TEST(TrajectoryLocalPlanner, ReachesTheGoalOfEveryBenchmarkSceneWithAStar) {
 		for (int i = 0; i < 5000 && local.state() != State::Arrived; ++i) {
 			poses.publish(pose_at(position, stamp));
 			ASSERT_TRUE(local.prepare());
-			LocalStep<ReplanRequest> step = local.plan(answer ? &*answer : nullptr);
+			LocalStep step = local.plan(answer ? &*answer : nullptr);
 			answer.reset();
-			/// the pipe: the request gets a number, and the answer reaches the next cycle
 			if (step.request) {
 				step.request->id = ++last_id;
 				answer = global.plan(*step.request);
@@ -860,7 +862,36 @@ TEST(TrajectoryLocalPlanner, ReachesTheGoalOfEveryBenchmarkSceneWithAStar) {
 		EXPECT_EQ(local.state(), State::Arrived);
 		EXPECT_LE((position - scene.goal).norm(), kConfig.goal_tolerance);
 		EXPECT_TRUE(clear_of_obstacles(local_map.map(), flown));
-		/// the first request (NoPath) only: on a known map no path the global planner makes looks blocked
+		/// only the first request (NoPath): on a known map no path of the global planner may look
+		/// blocked to the local planner, or the two disagree about what is free
 		EXPECT_EQ(last_id, 1u);
 	}
+}
+
+// --- Velocity estimator ---
+
+TEST(VelocityEstimator, MeasuresOverTheWindowOnceItIsFilled) {
+	VelocityEstimator estimator(0.1);
+	estimator.add(0.0, {0, 0, 0});
+	estimator.add(0.05, {0.1, 0, 0});
+	EXPECT_FALSE(estimator.velocity());
+	estimator.add(0.1, {0.2, 0, -0.1});
+	ASSERT_TRUE(estimator.velocity());
+	EXPECT_TRUE(estimator.velocity()->isApprox(Eigen::Vector3d(2, 0, -1)));
+}
+
+TEST(VelocityEstimator, IgnoresStalePositionsAndOldHistory) {
+	VelocityEstimator estimator(0.1);
+	for (int i = 0; i <= 40; ++i) estimator.add(0.05 * i, {0, 0, 0});  // 2 s at rest
+	estimator.add(2.0, {100, 0, 0});                                      // same stamp: ignored
+	estimator.add(2.1, {0.1, 0, 0});
+	ASSERT_TRUE(estimator.velocity());
+	EXPECT_NEAR(estimator.speed(), 1.0, 1e-9);
+}
+
+TEST(VelocityEstimator, WorksWithAWindowLongerThanASecond) {
+	VelocityEstimator estimator(2.0);
+	for (int i = 0; i <= 40; ++i) estimator.add(0.05 * i, {0.05 * i, 0, 0});
+	ASSERT_TRUE(estimator.velocity());
+	EXPECT_NEAR(estimator.speed(), 1.0, 1e-9);
 }

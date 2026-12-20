@@ -120,4 +120,15 @@ private:
 	std::jthread m_thread;
 };
 
+namespace init {
+
+/// Factory of a MavsdkVehicle for Pipeline.
+inline auto mavsdk_vehicle(MavsdkConfig config) {
+	return [config](Topic<StampedPose>& world_pose, Topic<VehicleState>& state_out) -> std::unique_ptr<Vehicle> {
+		return std::make_unique<MavsdkVehicle>(config, world_pose, state_out);
+	};
+}
+
+}
+
 }

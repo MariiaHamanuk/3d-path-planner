@@ -1,11 +1,12 @@
 #!/bin/bash
-# Builds path3d and compares the global planners (A* with each heuristic, Dijkstra, Lazy Theta*, RRT,
-# RRT-Connect, RRT*) on the benchmark scenes. No simulation is needed: run it in the container.
-# It prints a table per scene and writes every row to a CSV file.
+# Builds path3d and compares the global planners (A* with each heuristic, Dijkstra, A* with a climb
+# cost, Lazy Theta*, RRT, RRT-Connect, RRT*) on the benchmark scenes. No simulation is needed: run
+# it in the container. It prints a table per scene and writes every row to a CSV file.
 #
 # Usage: run_benchmark.sh [-n|--no-build] [csv] [resolution]
 #   csv         where to write the results. Default benchmark.csv in the repository root.
 #   resolution  voxel size of the scene maps in meters. Default 0.5.
+#   -n skips the build (it still builds when nothing was built yet).
 
 set -e
 

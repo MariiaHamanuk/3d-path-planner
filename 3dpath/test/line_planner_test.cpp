@@ -1,6 +1,7 @@
 #include "mapping/log_odds_grid_map.hpp"
 #include "pipeline/threads.hpp"
-#include "planning/line_planner.hpp"
+#include "planning/global/line_global_planner.hpp"
+#include "planning/local/line_local_planner.hpp"
 
 #include <gtest/gtest.h>
 
@@ -62,8 +63,8 @@ struct Fixture {
 	LineGlobalPlanner global;
 	LineLocalPlanner local;
 	std::shared_ptr<LatestSlot<Trajectory>> trajectories_latest;
-	GlobalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> global_thread;
-	LocalPlanningThread<LogOddsGridMap, GlobalPath, ReplanRequest> local_thread;
+	GlobalPlanningThread<LogOddsGridMap> global_thread;
+	LocalPlanningThread<LogOddsGridMap> local_thread;
 };
 
 }

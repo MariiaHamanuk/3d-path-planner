@@ -3,10 +3,9 @@
 #include "core/communication.hpp"
 #include "pipeline/clients.hpp"
 #include "core/config.hpp"
-#include "planning/global_planner.hpp"
-#include "planning/local_planner.hpp"
+#include "planning/core/global_planner.hpp"
+#include "planning/core/local_planner.hpp"
 #include "mapping/mapper.hpp"
-#include "planning/plan_protocol.hpp"
 #include "io/reader.hpp"
 #include "pipeline/sync.hpp"
 #include "core/threading.hpp"
@@ -105,16 +104,19 @@ private:
 	Topic<Update>& m_out;
 };
 
+/// Link between the planners. The local thread sends at most one request at a time and numbers
+/// them with `id`; the global thread answers each exactly once, echoing it in `request_id`; the
+/// local thread drops answers to requests older than its newest one.
+using PlanPipe = Pipe<GlobalPath, ReplanRequest>;
+
 /**
  * @brief Thread that answers replanning requests with plans.
  *
  * Event-driven: waits for requests, calls the planner once its map is ready, and publishes each
  * plan with the id of the request it answers. Only the newest unanswered request is kept.
  * @tparam M Map type the planner reads.
- * @tparam P Plan message published down the pipe.
- * @tparam R Replanning request received from the pipe.
  */
-template <ReplicatedMap M, PlanAnswer P, PlanRequest R>
+template <ReplicatedMap M>
 class GlobalPlanningThread : public Thread {
 public:
 	/**
@@ -123,12 +125,12 @@ public:
 	 * @param initial First request, handled at start (use id 0); empty for none.
 	 * @param config Thread settings (see GlobalPlanningConfig).
 	 */
-	GlobalPlanningThread(GlobalPlanner<M, R, P>& planner, Pipe<P, R>& pipe, std::optional<R> initial,
+	GlobalPlanningThread(GlobalPlanner<M>& planner, PlanPipe& pipe, std::optional<ReplanRequest> initial,
 	                     const GlobalPlanningConfig& config = {})
 	    : m_planner(planner),
 	      m_requests(pipe.up().subscribe_queue(1)),
 	      m_down(pipe.down()),
-	      m_initial_request(initial ? std::make_shared<const R>(*initial) : nullptr),
+	      m_initial_request(initial ? std::make_shared<const ReplanRequest>(*initial) : nullptr),
 	      m_wait_for_plan(config.request_wait) {}
 
 	~GlobalPlanningThread() override { stop(); }
@@ -137,14 +139,14 @@ public:
 
 private:
 	void run() override {
-		Msg<R> pending = m_initial_request;
+		Msg<ReplanRequest> pending = m_initial_request;
 		while (running()) {
-			if (Msg<R> request = m_requests->pop(m_wait_for_plan)) pending = std::move(request);
+			if (Msg<ReplanRequest> request = m_requests->pop(m_wait_for_plan)) pending = std::move(request);
 			/// also while idle, so the map copy keeps up
 			const bool ready = m_planner.prepare();
 			if (pending && ready) {
 				++m_plan_call_count;
-				P plan = m_planner.plan(*pending);
+				GlobalPath plan = m_planner.plan(*pending);
 				plan.request_id = pending->id;
 				m_down.publish(std::move(plan));
 				pending.reset();
@@ -154,12 +156,12 @@ private:
 
 	void on_stop() override { m_requests->close(); }
 
-	GlobalPlanner<M, R, P>& m_planner;
+	GlobalPlanner<M>& m_planner;
 
-	std::shared_ptr<BoundedQueue<R>> m_requests;
-	Topic<P>& m_down;
+	std::shared_ptr<BoundedQueue<ReplanRequest>> m_requests;
+	Topic<GlobalPath>& m_down;
 
-	Msg<R> m_initial_request;
+	Msg<ReplanRequest> m_initial_request;
 	std::chrono::milliseconds m_wait_for_plan;
 	std::atomic<std::size_t> m_plan_call_count{0};
 };
@@ -171,10 +173,8 @@ private:
  * returns. Requests are numbered and sent one at a time; an unanswered request times out, and
  * answers to older requests are dropped as stale.
  * @tparam M Map type the planner reads.
- * @tparam P Plan message received from the pipe.
- * @tparam R Replanning request published up the pipe.
  */
-template <ReplicatedMap M, PlanAnswer P, PlanRequest R>
+template <ReplicatedMap M>
 class LocalPlanningThread : public Thread {
 public:
 	/**
@@ -183,7 +183,7 @@ public:
 	 * @param trajectories Topic the planner's trajectories are published on (for the CommanderThread).
 	 * @param config Thread settings (see LocalPlanningConfig).
 	 */
-	LocalPlanningThread(LocalPlanner<M, P, R>& planner, Pipe<P, R>& pipe,
+	LocalPlanningThread(LocalPlanner<M>& planner, PlanPipe& pipe,
 	                    Topic<Trajectory>& trajectories, const LocalPlanningConfig& config = {})
 	    : m_planner(planner),
 	      m_config(config),
@@ -202,7 +202,7 @@ public:
 private:
 	void run() override {
 		Rate rate(m_config.rate_hz);
-		Msg<P> pending_global_plan;
+		Msg<GlobalPath> pending_global_plan;
 		std::uint64_t last_request_id = 0;
 		bool awaiting = false;
 		std::chrono::steady_clock::time_point sent_at;
@@ -213,7 +213,7 @@ private:
 				++m_request_timeout_count;
 			}
 
-			if (Msg<P> route = m_routes->pop(std::chrono::milliseconds::zero())) {
+			if (Msg<GlobalPath> route = m_routes->pop(std::chrono::milliseconds::zero())) {
 				if (route->request_id < last_request_id) {
 					++m_stale_route_count;
 				} else {
@@ -224,13 +224,13 @@ private:
 
 			if (m_planner.prepare()) {
 				++m_cycle_count;
-				LocalStep<R> step = m_planner.plan(pending_global_plan.get());
+				LocalStep step = m_planner.plan(pending_global_plan.get());
 				pending_global_plan.reset();
 				if (step.trajectory) {
 					m_trajectories.publish(std::move(*step.trajectory));
 					++m_published_trajectory_count;
 				}
-				std::optional<R>& request = step.request;
+				std::optional<ReplanRequest>& request = step.request;
 				if (request && !awaiting) {
 					request->id = ++last_request_id;
 					awaiting = true;
@@ -244,11 +244,11 @@ private:
 		}
 	}
 
-	LocalPlanner<M, P, R>& m_planner;
+	LocalPlanner<M>& m_planner;
 	LocalPlanningConfig m_config;
 
-	Topic<R>& m_up;
-	std::shared_ptr<BoundedQueue<P>> m_routes;
+	Topic<ReplanRequest>& m_up;
+	std::shared_ptr<BoundedQueue<GlobalPath>> m_routes;
 	Topic<Trajectory>& m_trajectories;
 
 	std::atomic<std::size_t> m_cycle_count{0};

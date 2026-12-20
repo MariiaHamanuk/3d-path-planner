@@ -10,6 +10,8 @@ RUNS="${1:-1}"
 ALGOS=(astar theta rrt rrt_star rrt_connect)
 
 source "$SCRIPTDIR/config.cfg"
+read -r -a DST_XYZ <<< "${DST:--50 -50 5}"
+X=${DST_XYZ[0]}; Y=${DST_XYZ[1]}; Z=${DST_XYZ[2]}
 WORLD_NAME=$(basename "${WORLD:-default}" .world)
 WORLD="${WORLD:-default}"
 if [[ "$WORLD" != */* && "$WORLD" != *.* ]]; then
@@ -60,7 +62,7 @@ for ALGO in "${ALGOS[@]}"; do
         DONE="/tmp/path3d_done_$$"
         rm -f "$DONE"
         tmux send-keys -t simulation:planner \
-            "timeout 300 ./scripts/run_local_planner.sh -n -p --no-viz --no-log $X $Y $Z $WORLD_NAME $ALGO; echo \$? > $DONE" C-m
+            "timeout 300 ./scripts/run_local_planner.sh -n -p --no-viz $X $Y $Z $WORLD_NAME $ALGO; echo \$? > $DONE" C-m
 
         while [[ ! -f "$DONE" ]]; do sleep 2; done
         echo "=== $ALGO ($RUN/$RUNS) exit=$(cat "$DONE") ==="

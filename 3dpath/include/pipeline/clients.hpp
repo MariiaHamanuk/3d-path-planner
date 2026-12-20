@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,8 @@ namespace path3d {
  * client before the mapper starts publishing so it does not have to wait for one. Not
  * thread-safe: use one client per thread; do not share it between planners. Debug builds
  * check this: sync() asserts that it is always called from the thread that called it first.
+ * After track_changes() it also keeps a journal of the voxels whose Occupancy changed, which an
+ * incremental planner takes with take_changes() to repair its last search.
  */
 template <ReplicatedMap M>
 class MapClient {
@@ -65,11 +68,42 @@ public:
 	std::size_t applied_count() const { return m_applied_count; }
 	std::size_t gap_count() const { return m_gap_count; }
 
+	/// Starts keeping a journal of the voxels whose Occupancy the updates change, for take_changes().
+	/// Off by default: only incremental planners need it, and it costs a lookup per updated voxel.
+	void track_changes()
+	    requires ChangeReportingMap<M>
+	{
+		m_tracking = true;
+	}
+
+	/// The voxels whose Occupancy changed since the last call (or since track_changes()), one entry
+	/// each: what it was then and what it is now. A voxel that changed back is left out. Empties the
+	/// journal.
+	std::vector<VoxelChange> take_changes()
+	    requires ChangeReportingMap<M>
+	{
+		std::vector<VoxelChange> changes;
+		changes.reserve(m_changes.size());
+		for (const auto& [index, change] : m_changes) {
+			if (change.before != change.after) changes.push_back(change);
+		}
+		m_changes.clear();
+		return changes;
+	}
+
 private:
 	/// Applies one update if it fits the copy; otherwise marks the copy out of date until the next keyframe.
 	void apply(const Update& update) {
 		if (update.keyframe || (m_synced && update.from_version == m_map.version)) {
-			m_map.apply(update);
+			if constexpr (ChangeReportingMap<M>) {
+				if (m_tracking) {
+					apply_tracked(update);
+				} else {
+					m_map.apply(update);
+				}
+			} else {
+				m_map.apply(update);
+			}
 			/// Set here, not left to each map's apply(): the gap check depends on them.
 			m_map.stamp = update.stamp;
 			m_map.version = update.to_version;
@@ -96,6 +130,23 @@ private:
 	bool m_synced = false;
 	std::size_t m_applied_count = 0;
 	std::size_t m_gap_count = 0;
+
+	/// Applies `update` and merges the changes it makes into the journal: a voxel keeps the
+	/// Occupancy it had first and takes the one it has now.
+	void apply_tracked(const Update& update)
+	    requires ChangeReportingMap<M>
+	{
+		m_update_changes.clear();
+		m_map.apply(update, m_update_changes);
+		for (const VoxelChange& change : m_update_changes) {
+			const auto [it, inserted] = m_changes.try_emplace(change.index, change);
+			if (!inserted) it->second.after = change.after;
+		}
+	}
+
+	bool m_tracking = false;
+	std::unordered_map<Eigen::Vector3i, VoxelChange, VoxelHash> m_changes;  ///< the journal, by voxel
+	std::vector<VoxelChange> m_update_changes;                              ///< the changes of one update, reused
 };
 
 /**
