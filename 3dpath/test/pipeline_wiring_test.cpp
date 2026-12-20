@@ -148,3 +148,54 @@ TEST(Pipeline, BuildsOnTheDistanceField) {
 	EXPECT_FALSE(pipeline.global_thread().failed());
 	EXPECT_FALSE(pipeline.local_thread().failed());
 }
+
+/// Makes the drone ready the moment the Pipeline exists: a pose and a flying state.
+void make_ready(TestPipeline& pipeline, FakeVehicle& vehicle, const Eigen::Vector3d& position) {
+	StampedPose pose;
+	pose.pose.position = position;
+	pipeline.sensors().pose.publish(pose);
+	vehicle.report(flying_state());
+}
+
+TEST(RunPipeline, FliesToTheGoalMadeFromTheStartUntilOnTickStops) {
+	FakeVehicle* vehicle = nullptr;
+	int ticks = 0;
+	bool ended = false;
+	const RunEnd end = run_pipeline<LogOddsGridMap>(
+	    line_factories(vehicle), [](const Eigen::Vector3d& start) -> Eigen::Vector3d { return start + Eigen::Vector3d(5.0, 0.0, 0.0); }, RunOptions{.period = std::chrono::milliseconds(1)},
+	    [&](TestPipeline& pipeline) {
+		    make_ready(pipeline, *vehicle, Eigen::Vector3d(1.0, 2.0, 3.0));
+		    return 0;
+	    },
+	    [&](TestPipeline& pipeline, int&) {
+		    EXPECT_EQ(*pipeline.goal(), Eigen::Vector3d(6.0, 2.0, 3.0));
+		    return ++ticks < 3;
+	    },
+	    [&](TestPipeline&, int&, RunEnd e) {
+		    ended = true;
+		    EXPECT_EQ(e, RunEnd::Done);
+	    });
+	EXPECT_EQ(end, RunEnd::Done);
+	EXPECT_EQ(ticks, 3);
+	EXPECT_TRUE(ended);
+}
+
+TEST(RunPipeline, EndsWhenTheDroneIsDisarmedOrLeavesGuided) {
+	for (const bool armed : {false, true}) {
+		FakeVehicle* vehicle = nullptr;
+		const RunEnd end = run_pipeline<LogOddsGridMap>(
+		    line_factories(vehicle), Eigen::Vector3d(5.0, 0.0, 2.0), RunOptions{.period = std::chrono::milliseconds(1)},
+		    [&](TestPipeline& pipeline) {
+			    make_ready(pipeline, *vehicle, Eigen::Vector3d::Zero());
+			    return 0;
+		    },
+		    [&](TestPipeline&, int&) {
+			    VehicleState state = flying_state();
+			    state.armed = armed;
+			    if (armed) state.mode = FlightMode::Hold;
+			    vehicle->report(state);
+			    return true;
+		    });
+		EXPECT_EQ(end, armed ? RunEnd::LeftGuided : RunEnd::Disarmed);
+	}
+}

@@ -7,6 +7,7 @@
  *   world    default | city (must be the world the simulation runs)
  *   planner  astar (default) | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect
  *   map      log_odds (default) | esdf (the log-odds grid with distance fields)
+ *   --profile  record timings and flight metrics to data/<world>_<planner>.csv
  *
  * Before you run it: arm the drone, take off and put it in GUIDED mode (for example with
  * QGroundControl's Takeoff, or in MAVProxy: `mode guided`, `arm throttle`, `takeoff 5`). At the goal
@@ -36,13 +37,16 @@
 #include "visualization/log_odds_map_visualizer.hpp"
 #include "visualization/plan_visualizer.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <concepts>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
+#include <type_traits>
 
 using namespace std::chrono_literals;
 
@@ -50,37 +54,51 @@ namespace {
 
 using namespace path3d;
 
-constexpr const char* kPlanners = "astar | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect";
-constexpr const char* kMaps = "log_odds | esdf";
+constexpr std::array<std::string_view, 7> kPlanners = {"astar", "theta", "dijkstra", "dstar", "rrt", "rrt_star", "rrt_connect"};
 
-/// What the command line asks for.
-struct Options {
-	Eigen::Vector3d goal;
-	std::string world;
-	std::string planner_name;
-	bool profile = false;
-};
-
-template <class Map>
-using GlobalPlannerFactory = decltype(Pipeline<Map>::Factories::global_planner);
-
-/// The factory of the global planner called `name` (one of kPlanners) on Map; empty for another name.
-template <class Map>
-GlobalPlannerFactory<Map> global_planner(const std::string& name, const SearchPlannerConfig& config) {
-	if (name == "astar") return init::global_planner<AStarGlobalPlanner<Map>>(config);
-	if (name == "theta") return init::global_planner<LazyThetaStarGlobalPlanner<Map>>(config);
-	if (name == "dijkstra") return init::global_planner<AStarGlobalPlanner<Map, ZeroHeuristic>>(config);
-	if (name == "dstar") return init::global_planner<DStarLiteGlobalPlanner<Map>>(config);
-	if (name == "rrt") return init::global_planner<RrtGlobalPlanner<Map>>(config);
-	if (name == "rrt_star") return init::global_planner<RrtStarGlobalPlanner<Map>>(config);
-	if (name == "rrt_connect") return init::global_planner<RrtConnectGlobalPlanner<Map>>(config);
-	return {};
+/// A global planner factory for every map: the planner class is picked by `name` (one of kPlanners),
+/// the map type by the Pipeline it goes to.
+auto named_global_planner(std::string name, SearchPlannerConfig config) {
+	return [name = std::move(name), config]<class M>(MapClient<M>& map, UavClient& uav, const Eigen::Vector3d& goal) -> std::unique_ptr<GlobalPlanner<M>> {
+		if (name == "astar") return std::make_unique<AStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "theta") return std::make_unique<LazyThetaStarGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "dijkstra") return std::make_unique<AStarGlobalPlanner<M, ZeroHeuristic>>(map, uav, goal, config);
+		if (name == "dstar") return std::make_unique<DStarLiteGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt") return std::make_unique<RrtGlobalPlanner<M>>(map, uav, goal, config);
+		if (name == "rrt_star") return std::make_unique<RrtStarGlobalPlanner<M>>(map, uav, goal, config);
+		return std::make_unique<RrtConnectGlobalPlanner<M>>(map, uav, goal, config);
+	};
 }
 
-/// Flies to the goal on a Map built by `mapper` and shown in Foxglove by a MapVisualizer.
-template <class Map, class MapVisualizer, class MapVisualizerConfig>
-    requires std::constructible_from<MapVisualizer, Topic<typename Map::Update>&, const MapVisualizerConfig&>
-int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mapper, const MapVisualizerConfig& map_visualizer_config) {
+/// What the demo keeps while it flies: its visualizers, its log and when to print the next status.
+struct DemoState {
+	std::unique_ptr<Thread> map_visualizer;
+	std::unique_ptr<PlanVisualizer> plan_visualizer;
+	FlightLog& log;
+	bool arrived = false;
+	std::chrono::steady_clock::time_point next_status = std::chrono::steady_clock::now();
+	std::optional<TimeSec> sim_start = {};  ///< for the real-time factor
+	std::chrono::steady_clock::time_point wall_start = {};
+};
+
+}
+
+int main(int argc, char** argv) {
+	const bool profile = argc > 1 && std::string_view(argv[argc - 1]) == "--profile";
+	if (profile) --argc;
+	if (argc < 4) {
+		std::cerr << "usage: local_planner_demo <x> <y> <z> [world] [astar | theta | dijkstra | dstar | rrt | rrt_star | rrt_connect] [log_odds | esdf] [--profile]\n";
+		return 2;
+	}
+	const Eigen::Vector3d goal(std::stod(argv[1]), std::stod(argv[2]), std::stod(argv[3]));
+	const std::string world = argc > 4 ? argv[4] : "default";
+	const std::string planner_name = argc > 5 ? argv[5] : "astar";
+	const std::string map_name = argc > 6 ? argv[6] : "log_odds";
+	if (std::ranges::find(kPlanners, planner_name) == kPlanners.end()) {
+		std::cerr << "unknown planner '" << planner_name << "'\n";
+		return 2;
+	}
+
 	SearchPlannerConfig global_config;
 	global_config.margin = 1.0;
 
@@ -88,48 +106,46 @@ int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mappe
 	local_config.margin = 0.5;
 	local_config.global_margin = global_config.margin;
 
-	GlobalPlannerFactory<Map> global = global_planner<Map>(options.planner_name, global_config);
-
-	if (!global) {
-		std::cerr << "unknown planner '" << options.planner_name << "': " << kPlanners << "\n";
-		return 2;
-	}
-
-	PipelineConfig pipeline_config;
-	pipeline_config.mapping.keyframe_period = 1000ms;
-	pipeline_config.mapping.publish_period = 0.1;
-
+	const auto global_planner = named_global_planner(planner_name, global_config);
 	Topic<TrajectoryPlannerReport> reports;
-	Pipeline<Map> pipeline({.mapper = std::move(mapper),
-	                        .reader = init::sim_reader({.world_frame = options.world}),
-	                        .vehicle = init::mavsdk_vehicle({}),
-	                        .global_planner = std::move(global),
-	                        .local_planner = init::trajectory_local_planner(local_config, reports)},
-	                       pipeline_config);
+	const auto reader = init::sim_reader({.world_frame = world});
+	const auto vehicle = init::mavsdk_vehicle({});
+	const auto local_planner = init::trajectory_local_planner(local_config, reports);
 
-	MapVisualizer map_visualizer(pipeline.map_updates(), map_visualizer_config);
-	PlanVisualizer plan_visualizer(pipeline.routes().down(), pipeline.sensors().pose, pipeline.trajectories(), reports, {.frame_id = options.world});
-	FlightLog& log = pipeline.logger().template add<FlightLog>(reports, pipeline.routes().up(), FlightLog::Limits{.close = local_config.margin});
+	RunOptions options;
+	options.config.mapping.keyframe_period = 1000ms;
+	options.config.mapping.publish_period = 0.1;
 
-	if (!pipeline.wait_until_ready()) return 0;
-	std::cout << "flying from " << pipeline.uav().position()->transpose() << " to " << options.goal.transpose() << " with " << options.planner_name << "\n";
 	std::optional<profiling::Collector> profiler;
-	if (options.profile) profiler.emplace("data/" + options.world + "_" + options.planner_name + ".csv");
-	const TimeSec sim_start = pipeline.uav().pose()->stamp;
-	const auto wall_start = std::chrono::steady_clock::now();
-	pipeline.fly_to(options.goal);
+	const auto start = [&](const Eigen::Vector3d& from) -> Eigen::Vector3d {
+		if (profile) profiler.emplace("data/" + world + "_" + planner_name + ".csv");
+		std::cout << "flying from " << from.transpose() << " to " << goal.transpose() << " with " << planner_name << " on " << map_name << "\n";
+		return goal;
+	};
 
-	// Log with a status line every second. At the goal the planner keeps the drone there (the demo
-	// must not end: the autopilot would go on extrapolating the last setpoint) until Ctrl-C, or until
-	// the drone stops taking our setpoints (disarmed, e.g. after a crash, or another mode).
-	auto next_status = std::chrono::steady_clock::now();
-	bool arrived = false;
-	std::string ended = "stopped (Ctrl-C)";
-	const auto save_metrics = [&] {
-		const std::chrono::duration<double> wall_time = std::chrono::steady_clock::now() - wall_start;
-		profiling::record_value("simulation::rtf", (pipeline.uav().pose()->stamp - sim_start) / wall_time.count());
-		profiling::record_value("flight::arrived", arrived);
-		profiling::record_value("flight::duration_s", log.duration());
+	const auto attach = [&](auto& pipeline) {
+		using Map = typename std::remove_reference_t<decltype(pipeline)>::Map;
+		std::unique_ptr<Thread> map_visualizer;
+		if constexpr (std::same_as<Map, EsdfGridMap>) {
+			map_visualizer = std::make_unique<EsdfMapVisualizer>(pipeline.map_updates(), EsdfMapVisualizerConfig{.frame_id = world, .rate_hz = 5.0});
+		} else {
+			map_visualizer = std::make_unique<LogOddsMapVisualizer>(pipeline.map_updates(), LogOddsMapVisualizerConfig{.frame_id = world, .rate_hz = 5.0});
+		}
+		return DemoState{
+		    .map_visualizer = std::move(map_visualizer),
+		    .plan_visualizer = std::make_unique<PlanVisualizer>(pipeline.routes().down(), pipeline.sensors().pose, pipeline.trajectories(), reports,
+		                                                        PlanVisualizerConfig{.frame_id = world}),
+		    .log = pipeline.logger().template add<FlightLog>(reports, pipeline.routes().up(), FlightLog::Limits{.close = local_config.margin}),
+		};
+	};
+
+	// Once per flight: at the goal, or at the end if it never got there.
+	const auto save_metrics = [&](auto& pipeline, DemoState& state) {
+		if (!profiler) return;
+		const std::chrono::duration<double> wall_time = std::chrono::steady_clock::now() - state.wall_start;
+		if (state.sim_start) profiling::record_value("simulation::rtf", (pipeline.uav().pose()->stamp - *state.sim_start) / wall_time.count());
+		profiling::record_value("flight::arrived", state.arrived);
+		profiling::record_value("flight::duration_s", state.log.duration());
 		profiling::record_value("mapper::dropped_frames", pipeline.mapping().dropped_count());
 		profiling::record_value("mapper::unsynced_frames", pipeline.mapping().unsynced_count());
 		profiling::record_value("local_planner::request_timeouts", pipeline.local_thread().request_timeout_count());
@@ -137,62 +153,53 @@ int fly(const Options& options, decltype(Pipeline<Map>::Factories::mapper) mappe
 		profiling::record_value("commander::holds", pipeline.commander().hold_count());
 		profiler.reset();
 	};
-	while (!pipeline.interrupted()) {
-		pipeline.logger().process();
-		if (!arrived && log.arrived()) {
-			arrived = true;
+
+	const auto on_tick = [&](auto& pipeline, DemoState& state) {
+		if (!state.sim_start) {
+			state.sim_start = pipeline.uav().pose()->stamp;
+			state.wall_start = std::chrono::steady_clock::now();
+		}
+		if (!state.arrived && state.log.arrived()) {
+			state.arrived = true;
 			std::cout << "arrived: holding the drone at the goal; press Ctrl-C to stop\n";
-			log.summary();
-			save_metrics();
+			state.log.summary();
+			save_metrics(pipeline, state);
 		}
-		if (!pipeline.flying()) {
-			const auto state = pipeline.vehicle_state();
-			ended = state && !state->armed ? "stopped: the drone was disarmed (a crash?)" : "stopped: the drone left GUIDED mode";
-			break;
+		if (!state.arrived && std::chrono::steady_clock::now() >= state.next_status) {
+			state.next_status += 1s;
+			state.log.status(goal);
+			std::cout << "          requests " << pipeline.local_thread().sent_request_count() << " (timed out " << pipeline.local_thread().request_timeout_count()
+			          << ", stale answers " << pipeline.local_thread().stale_route_count() << "), global plans " << pipeline.global_thread().plan_call_count()
+			          << ", commander holds " << pipeline.commander().hold_count() << "\n";
 		}
-		if (std::chrono::steady_clock::now() >= next_status) {
-			next_status += 1s;
-			if (!arrived) {
-				log.status(options.goal);
-				std::cout << "          requests " << pipeline.local_thread().sent_request_count() << " (timed out " << pipeline.local_thread().request_timeout_count()
-				          << ", stale answers " << pipeline.local_thread().stale_route_count() << "), global plans " << pipeline.global_thread().plan_call_count()
-				          << ", commander holds " << pipeline.commander().hold_count() << "\n";
-			}
-		}
-		std::this_thread::sleep_for(100ms);
-	}
-	pipeline.stop();
-	pipeline.logger().process();
-	std::cout << ended << "\n";
-	log.summary();
-	save_metrics();
-	return 0;
-}
+		return true;
+	};
 
-}
-
-int main(int argc, char** argv) {
-	const bool profile = std::string_view(argv[argc - 1]) == "--profile";
-	if (profile) --argc;
-	if (argc < 4) {
-		std::cerr << "usage: local_planner_demo <x> <y> <z> [world] [" << kPlanners << "] [" << kMaps << "] [--profile]\n";
-		return 2;
-	}
-	const Options options{.goal = Eigen::Vector3d(std::stod(argv[1]), std::stod(argv[2]), std::stod(argv[3])),
-	                      .world = argc > 4 ? argv[4] : "default",
-	                      .planner_name = argc > 5 ? argv[5] : "astar",
-	                      .profile = profile};
-	const std::string map_name = argc > 6 ? argv[6] : "log_odds";
+	const auto on_end = [&](auto& pipeline, DemoState& state, RunEnd end) {
+		if (end == RunEnd::NotReady) return;
+		std::cout << to_string(end) << "\n";
+		state.log.summary();
+		save_metrics(pipeline, state);
+	};
 
 	const LogOddsMapperConfig mapper_config{.resolution = 0.5, .max_range = 30.0};
 	if (map_name == "log_odds") {
-		return fly<LogOddsGridMap, LogOddsMapVisualizer>(options, init::log_odds_mapper(mapper_config),
-		                                                 LogOddsMapVisualizerConfig{.frame_id = options.world, .rate_hz = 5.0});
+		run_pipeline<LogOddsGridMap>({.mapper = init::log_odds_mapper(mapper_config),
+		                              .reader = reader,
+		                              .vehicle = vehicle,
+		                              .global_planner = global_planner,
+		                              .local_planner = local_planner},
+		                             start, options, attach, on_tick, on_end);
+	} else if (map_name == "esdf") {
+		run_pipeline<EsdfGridMap>({.mapper = init::esdf_mapper({.log_odds = mapper_config, .max_distance = 2.0}),
+		                           .reader = reader,
+		                           .vehicle = vehicle,
+		                           .global_planner = global_planner,
+		                           .local_planner = local_planner},
+		                          start, options, attach, on_tick, on_end);
+	} else {
+		std::cerr << "unknown map '" << map_name << "': log_odds | esdf\n";
+		return 2;
 	}
-	if (map_name == "esdf") {
-		return fly<EsdfGridMap, EsdfMapVisualizer>(options, init::esdf_mapper({.log_odds = mapper_config, .max_distance = 2.0}),
-		                                           EsdfMapVisualizerConfig{.frame_id = options.world, .rate_hz = 5.0});
-	}
-	std::cerr << "unknown map '" << map_name << "': " << kMaps << "\n";
-	return 2;
+	return 0;
 }
